@@ -76,9 +76,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<Widget> _cards(AppColors colors, ReportItem latest) {
     final stage = _store.stageOf(latest);
-    final stageKind = stage == 0
+    final totalStages = latest.totalStages;
+    final isDone = !latest.isDisapproved &&
+        stage > 0 &&
+        (stage >= totalStages ||
+            latest.payrollStatus == PayrollStatus.received);
+    final stageKind = latest.isDisapproved
+        ? StatusColorKind.error
+        : stage == 0
         ? StatusColorKind.neutral
-        : stage == 4
+        : isDone
         ? StatusColorKind.success
         : StatusColorKind.info;
     final next = _nextAction(latest, stage);
@@ -127,7 +134,13 @@ class _HomeScreenState extends State<HomeScreen> {
             _statusRow(
               colors,
               'AR & DTR',
-              ReportsStore.stageLabel(stage),
+              latest.isDisapproved
+                  ? 'Disapproved'
+                  : stage == 0
+                  ? 'Not submitted'
+                  : isDone
+                  ? 'Completed'
+                  : latest.activeStageName,
               stageKind,
             ),
             Divider(
@@ -442,38 +455,29 @@ class _HomeScreenState extends State<HomeScreen> {
         break;
     }
 
-    return switch (stage) {
-      0 => _NextAction(
+    if (stage == 0) {
+      return _NextAction(
         Icons.add_circle_outline,
         'Not submitted — no AR or DTR data',
         (c) => c.textSecondary,
-      ),
-      1 => _NextAction(
-        Icons.hourglass_empty,
-        'Submitted — awaiting verification',
-        (c) => c.warning,
-      ),
-      2 => _NextAction(
-        Icons.hourglass_empty,
-        'Awaiting Department Secretary verification',
-        (c) => c.warning,
-      ),
-      3 => _NextAction(
-        Icons.hourglass_empty,
-        'Awaiting HR verification',
-        (c) => c.warning,
-      ),
-      4 => _NextAction(
-        Icons.hourglass_empty,
-        'Awaiting Accounting verification',
-        (c) => c.warning,
-      ),
-      _ => _NextAction(
-        Icons.add_circle_outline,
-        'Not submitted',
-        (c) => c.textSecondary,
-      ),
-    };
+      );
+    }
+
+    if (stage >= latest.totalStages &&
+        latest.payrollStatus == PayrollStatus.received) {
+      return _NextAction(
+        Icons.check_circle_outline,
+        'Verification completed',
+        (c) => c.accent,
+      );
+    }
+
+    final stageName = latest.activeStageName;
+    return _NextAction(
+      Icons.hourglass_empty,
+      'Awaiting $stageName verification',
+      (c) => c.warning,
+    );
   }
 
   String _formattedToday() {

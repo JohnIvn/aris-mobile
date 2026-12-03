@@ -47,7 +47,7 @@ class _ArDetailScreenState extends State<ArDetailScreen> {
       case ArStatus.forResubmission:
         title = 'AR rejected';
         body =
-            '${ar.rejection?.stage.label} rejected this AR.\n\n'
+            '${ar.rejection?.stageName ?? 'Reviewer'} rejected this AR.\n\n'
             '${remarks ?? ''}\n\n'
             'Resubmit before ${formatShortDate(ar.resubmitBy!)}. If the '
             'cutoff is missed, it is removed from this batch and forwarded '

@@ -201,7 +201,7 @@ class _ArRecordsViewState extends State<ArRecordsView> {
       return ('Forwarded', StatusColorKind.neutral);
     }
 
-    final stage = ar.currentApproval?.stage.label ?? 'Checker';
+    final stage = ar.currentApproval?.stageName ?? 'Under Review';
     return (stage, StatusColorKind.info);
   }
 }

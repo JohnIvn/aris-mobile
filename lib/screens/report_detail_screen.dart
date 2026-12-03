@@ -142,6 +142,8 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
             ),
           ],
           _progressCard(colors, r, stage),
+          if (ArService().forReport(r).isNotEmpty)
+            _arProgressCard(colors, ArService().forReport(r), r),
           _dtrProgressCard(colors, r),
           SectionCard(
             title: 'Tally',
@@ -278,16 +280,31 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     );
   }
 
+  Color _parseStageColor(String? hexString, Color fallback) {
+    if (hexString == null || hexString.isEmpty) return fallback;
+    try {
+      final hex = hexString.replaceAll('#', '');
+      if (hex.length == 6) {
+        return Color(int.parse('0xFF$hex'));
+      } else if (hex.length == 8) {
+        return Color(int.parse('0x$hex'));
+      }
+      return fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
   Widget _dtrProgressCard(AppColors colors, ReportItem report) {
-    final stage = report.dtrStage.clamp(1, 4);
-    final labels = ReportsStore.stageLabels;
+    final totalStages = report.dtrTotalStages;
+    final dtrStages = report.dtrStages;
     final isSubmitted = report.dtrStatus != null;
     final isDisapproved =
         report.dtrStatus == 'disapproved' || report.dtrStatus == 'rejected';
-    final isApproved =
-        isSubmitted &&
-        !isDisapproved &&
-        (report.dtrStatus == 'approved' || stage == 4);
+    final currentIdx = report.dtrActiveStageIndex;
+    final isApproved = isSubmitted && !isDisapproved && report.isDtrApproved;
+    final currentLabel = report.dtrActiveStageName;
+
     final active = isDisapproved
         ? colors.error
         : isApproved
@@ -296,35 +313,64 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 
     return SectionCard(
       title: 'DTR Review Progress',
-      action: StatusBadge(
-        label: isDisapproved
-            ? 'Disapproved'
-            : !isSubmitted
-            ? 'Not submitted'
-            : isApproved
-            ? 'Approved'
-            : labels[stage - 1],
-        kind: isDisapproved
-            ? StatusColorKind.error
-            : !isSubmitted
-            ? StatusColorKind.neutral
-            : isApproved
-            ? StatusColorKind.success
-            : StatusColorKind.info,
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (report.dtrIsPastFlow) ...[
+            Container(
+              margin: const EdgeInsets.only(right: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: colors.border.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                'Past Flow',
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+          StatusBadge(
+            label: isDisapproved
+                ? 'Disapproved'
+                : !isSubmitted
+                ? 'Not submitted'
+                : isApproved
+                ? 'Approved'
+                : currentLabel,
+            kind: isDisapproved
+                ? StatusColorKind.error
+                : !isSubmitted
+                ? StatusColorKind.neutral
+                : isApproved
+                ? StatusColorKind.success
+                : StatusColorKind.info,
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              for (var n = 1; n <= 4; n++) ...[
-                if (n > 1) const SizedBox(width: 4),
+              for (var i = 0; i < totalStages; i++) ...[
+                if (i > 0) const SizedBox(width: 4),
                 Expanded(
                   child: Container(
                     height: 8,
                     decoration: BoxDecoration(
-                      color: n <= stage
-                          ? active
+                      color: !isSubmitted
+                          ? colors.border.withValues(alpha: 0.5)
+                          : isDisapproved && i == currentIdx
+                          ? colors.error
+                          : i <= currentIdx
+                          ? (dtrStages.isNotEmpty && dtrStages[i].color != null
+                              ? _parseStageColor(dtrStages[i].color, active)
+                              : active)
                           : colors.border.withValues(alpha: 0.5),
                       borderRadius: BorderRadius.circular(4),
                     ),
@@ -339,7 +385,9 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                 ? 'DTR was disapproved and returned for correction'
                 : !isSubmitted
                 ? 'DTR has not been submitted for review'
-                : 'Stage $stage of 4 · ${isApproved ? 'Approved' : labels[stage - 1]}',
+                : isApproved
+                ? 'All $totalStages stages verified · Approved'
+                : 'Stage ${report.dtrActiveStageNumber} of $totalStages · $currentLabel',
             style: TextStyle(
               color: isDisapproved ? colors.error : colors.text,
               fontSize: 13,
@@ -351,32 +399,64 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
     );
   }
 
-  /// Report progress through the four backend stages
-  /// (pending, department, HR, accounting).
+  /// Report progress through the workflow stages (dynamic pipeline).
   Widget _progressCard(AppColors colors, ReportItem r, int stage) {
-    final ars = ArService().forReport(r);
-    if (ars.isNotEmpty) {
-      return _arProgressCard(colors, ars, r);
-    }
+    final totalStages = r.totalStages;
+    final stages = r.stages;
+    final isSubmitted = stage > 0;
+    final currentIdx = r.activeStageIndex;
+    final isDone = !r.isDisapproved &&
+        isSubmitted &&
+        (currentIdx >= totalStages - 1) &&
+        r.payrollStatus == PayrollStatus.received;
+    final currentLabel = r.activeStageName;
 
-    final done = stage == 4;
-    final active = r.isDisapproved
+    final activeColor = r.isDisapproved
         ? colors.error
-        : done
+        : isDone
         ? colors.success
         : colors.accentActive;
 
     return SectionCard(
-      title: 'Progress',
-      action: StatusBadge(
-        label: r.isDisapproved ? 'Disapproved' : ReportsStore.stageLabel(stage),
-        kind: r.isDisapproved
-            ? StatusColorKind.error
-            : stage == 0
-            ? StatusColorKind.neutral
-            : done
-            ? StatusColorKind.success
-            : StatusColorKind.info,
+      title: 'AR Approval Process Flow',
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (r.isPastFlow) ...[
+            Container(
+              margin: const EdgeInsets.only(right: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: colors.border.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                'Past Flow',
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+          StatusBadge(
+            label: r.isDisapproved
+                ? 'Disapproved'
+                : !isSubmitted
+                ? 'Not submitted'
+                : isDone
+                ? 'Completed'
+                : currentLabel,
+            kind: r.isDisapproved
+                ? StatusColorKind.error
+                : !isSubmitted
+                ? StatusColorKind.neutral
+                : isDone
+                ? StatusColorKind.success
+                : StatusColorKind.info,
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -384,8 +464,8 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (var n = 1; n <= 4; n++) ...[
-                if (n > 1) const SizedBox(width: 6),
+              for (var i = 0; i < totalStages; i++) ...[
+                if (i > 0) const SizedBox(width: 6),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -393,23 +473,33 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
                       Container(
                         height: 8,
                         decoration: BoxDecoration(
-                          color: n <= stage
-                              ? active
+                          color: !isSubmitted
+                              ? colors.border.withValues(alpha: 0.5)
+                              : r.isDisapproved && i == currentIdx
+                              ? colors.error
+                              : i <= currentIdx
+                              ? (stages.isNotEmpty && stages[i].color != null
+                                  ? _parseStageColor(stages[i].color, activeColor)
+                                  : activeColor)
                               : colors.border.withValues(alpha: 0.5),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Text(
-                        ReportsStore.stageLabels[n - 1],
+                        stages.isNotEmpty && i < stages.length
+                            ? stages[i].label
+                            : (i < ReportsStore.stageLabels.length
+                                ? ReportsStore.stageLabels[i]
+                                : 'Stage ${i + 1}'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: n == stage
+                          color: i == currentIdx && isSubmitted
                               ? colors.text
                               : colors.textSecondary,
-                          fontSize: 12,
-                          fontWeight: n == stage
+                          fontSize: 11.5,
+                          fontWeight: i == currentIdx && isSubmitted
                               ? FontWeight.w700
                               : FontWeight.w500,
                         ),
@@ -422,9 +512,15 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
           ),
           const SizedBox(height: 12),
           Text(
-            'Stage $stage of 4',
+            r.isDisapproved
+                ? 'Submission disapproved at $currentLabel'
+                : !isSubmitted
+                ? 'AR has not been submitted for review'
+                : isDone
+                ? 'All $totalStages verification stages completed'
+                : 'Stage ${r.activeStageNumber} of $totalStages · $currentLabel',
             style: TextStyle(
-              color: colors.text,
+              color: r.isDisapproved ? colors.error : colors.text,
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
             ),

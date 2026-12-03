@@ -7,6 +7,7 @@ import '../models/ar_item.dart';
 import '../models/dtr_entry.dart';
 import '../models/report_item.dart';
 import '../models/status.dart';
+import '../models/workflow_stage.dart';
 import '../services/ar_service.dart';
 import '../services/auth_service.dart';
 import '../services/app_env.dart';
@@ -55,7 +56,17 @@ class ReportsStore extends ChangeNotifier {
     final arCount = ArService().forReport(r).length;
     final dtrCount = dtrEntriesOf(r).length;
     if (arCount == 0 && dtrCount == 0 && r.dtrStatus == null) return 0;
+    if (r.stages.isNotEmpty) {
+      return r.activeStageNumber;
+    }
     return _stageNo[r.id] ?? 1;
+  }
+
+  String stageNameOf(ReportItem r) {
+    final s = stageOf(r);
+    if (s == 0) return 'Not submitted';
+    if (r.isDisapproved) return 'Disapproved';
+    return r.activeStageName;
   }
 
   /// Daily DTR rows of a report, oldest first.
@@ -151,6 +162,14 @@ class ReportsStore extends ChangeNotifier {
           payrollReceivedAt: r.payrollReceivedAt,
           periodStart: r.periodStart,
           periodEnd: r.periodEnd,
+          stages: r.stages,
+          isPastFlow: r.isPastFlow,
+          currentStageIndex: r.currentStageIndex,
+          currentStageLabel: r.currentStageLabel,
+          dtrStages: r.dtrStages,
+          dtrIsPastFlow: r.dtrIsPastFlow,
+          dtrCurrentStageIndex: r.dtrCurrentStageIndex,
+          dtrCurrentStageLabel: r.dtrCurrentStageLabel,
         );
       notifyListeners();
     }
@@ -617,6 +636,14 @@ class ReportsStore extends ChangeNotifier {
         payrollReceivedAt: latest.payrollReceivedAt,
         periodStart: range.$1,
         periodEnd: range.$2,
+        stages: latest.stages,
+        isPastFlow: latest.isPastFlow,
+        currentStageIndex: latest.currentStageIndex,
+        currentStageLabel: latest.currentStageLabel,
+        dtrStages: latest.dtrStages,
+        dtrIsPastFlow: latest.dtrIsPastFlow,
+        dtrCurrentStageIndex: latest.dtrCurrentStageIndex,
+        dtrCurrentStageLabel: latest.dtrCurrentStageLabel,
       );
       _periodMonths[periodId] = entry.key;
       ArService().setForReport(periodId, ars);
@@ -822,11 +849,43 @@ class ReportsStore extends ChangeNotifier {
     final periodHalf = periodStart.day <= 15 ? 'I' : 'II';
     final periodKey = '${_monthKey(periodStart)}-$periodHalf';
     _periodMonths[id] = periodKey;
-    final stageNo = _stageNumber(_s(j['stage'])).clamp(1, 4);
+
+    final dynamic stagesRaw = j['stages'] ?? j['workflow_snapshot'];
+    final List<WorkflowStage> stages = [];
+    if (stagesRaw is List) {
+      for (final s in stagesRaw) {
+        if (s is Map) {
+          stages.add(WorkflowStage.fromJson(Map<String, dynamic>.from(s)));
+        }
+      }
+    }
+    final isPastFlow = _b(j['isPastFlow'] ?? j['is_past_flow']);
+    final currentStageIndex = _i(j['currentStageIndex'] ?? j['current_stage_index'], 0);
+    final currentStageLabel = _s(j['current_stage'] ?? j['currentStage']);
+
+    final dynamic dtrStagesRaw = j['dtr_stages'] ?? j['dtrStages'] ?? j['dtr_workflow_snapshot'];
+    final List<WorkflowStage> dtrStages = [];
+    if (dtrStagesRaw is List) {
+      for (final s in dtrStagesRaw) {
+        if (s is Map) {
+          dtrStages.add(WorkflowStage.fromJson(Map<String, dynamic>.from(s)));
+        }
+      }
+    }
+    final dtrIsPastFlow = _b(j['dtr_isPastFlow'] ?? j['dtr_is_past_flow']);
+    final dtrCurrentStageIndex = _i(j['dtrCurrentStageIndex'] ?? j['dtr_current_stage_index'], 0);
+    final dtrCurrentStageLabel = _s(j['dtr_current_stage'] ?? j['dtrCurrentStage']);
+
+    final stageNo = stages.isNotEmpty
+        ? (currentStageIndex + 1).clamp(1, stages.length)
+        : _stageNumber(_s(j['stage'])).clamp(1, 4);
     _stageNo[id] = stageNo;
-    final dtrStage = _stageNumber(
-      _s(j['dtr_approval_stage'] ?? j['dtrApprovalStage']),
-    ).clamp(1, 4);
+
+    final dtrStage = dtrStages.isNotEmpty
+        ? (dtrCurrentStageIndex + 1).clamp(1, dtrStages.length)
+        : _stageNumber(
+            _s(j['dtr_approval_stage'] ?? j['dtrApprovalStage']),
+          ).clamp(1, 4);
     final dtrStageValue = _s(j['dtr_approval_stage'] ?? j['dtrApprovalStage']);
     final dtrStatusValue = _s(j['dtr_status'] ?? j['dtrStatus']);
 
@@ -841,8 +900,9 @@ class ReportsStore extends ChangeNotifier {
 
     // Backend sends no per-AR approvals: stages before the report's current
     // stage count as approved, the rest are pending.
-    final stages = ApprovalStage.values;
-    final approvedCount = (stageNo - 1).clamp(0, stages.length);
+    final defaultApprovalStages = ApprovalStage.values;
+    final totalStageCount = stages.isNotEmpty ? stages.length : defaultApprovalStages.length;
+    final approvedCount = (stageNo - 1).clamp(0, totalStageCount);
 
     final ars = <ArItem>[
       for (final e in entries)
@@ -865,15 +925,27 @@ class ReportsStore extends ChangeNotifier {
           description: _s(e['description']),
           submittedAt: _dt(e['created_at'], updatedAt),
           approvals: [
-            for (var s = 0; s < stages.length; s++)
+            for (var s = 0; s < totalStageCount; s++)
               if (s < approvedCount)
                 ArApproval(
-                  stage: stages[s],
+                  stage: s < defaultApprovalStages.length
+                      ? defaultApprovalStages[s]
+                      : ApprovalStage.accounting,
+                  label: stages.isNotEmpty && s < stages.length
+                      ? stages[s].label
+                      : null,
                   decision: ApprovalDecision.approved,
                   decidedAt: updatedAt,
                 )
               else
-                ArApproval(stage: stages[s]),
+                ArApproval(
+                  stage: s < defaultApprovalStages.length
+                      ? defaultApprovalStages[s]
+                      : ApprovalStage.accounting,
+                  label: stages.isNotEmpty && s < stages.length
+                      ? stages[s].label
+                      : null,
+                ),
           ],
         ),
     ];
@@ -951,6 +1023,14 @@ class ReportsStore extends ChangeNotifier {
       payrollStatus: payrollStatus,
       periodStart: periodStart,
       periodEnd: periodEnd,
+      stages: stages,
+      isPastFlow: isPastFlow,
+      currentStageIndex: currentStageIndex,
+      currentStageLabel: currentStageLabel,
+      dtrStages: dtrStages,
+      dtrIsPastFlow: dtrIsPastFlow,
+      dtrCurrentStageIndex: dtrCurrentStageIndex,
+      dtrCurrentStageLabel: dtrCurrentStageLabel,
     );
   }
 }

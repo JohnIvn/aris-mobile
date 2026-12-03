@@ -32,6 +32,7 @@ extension ArStatusX on ArStatus {
 
 class ArApproval {
   final ApprovalStage stage;
+  final String? label;
   final ApprovalDecision decision;
   final DateTime? decidedAt;
   final String? reviewer;
@@ -39,13 +40,16 @@ class ArApproval {
 
   const ArApproval({
     required this.stage,
+    this.label,
     this.decision = ApprovalDecision.pending,
     this.decidedAt,
     this.reviewer,
     this.remarks,
   });
 
-  ArApproval reset() => ArApproval(stage: stage);
+  String get stageName => label ?? stage.label;
+
+  ArApproval reset() => ArApproval(stage: stage, label: label);
 }
 
 class ArItem {

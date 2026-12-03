@@ -155,11 +155,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
           r.periodLabel.toLowerCase().contains(_query) ||
           r.professorName.toLowerCase().contains(_query) ||
           r.professorId.toLowerCase().contains(_query);
+      final stage = _store.stageOf(r);
+      final isCompleted = !r.isDisapproved &&
+          (stage >= r.totalStages || r.payrollStatus == PayrollStatus.received);
+      final isInReview = !r.isDisapproved && stage > 0 && !isCompleted;
       final matchesFilter = _filterStage == null
           ? true
           : _filterStage == -1
           ? r.isDisapproved
-          : !r.isDisapproved && _store.stageOf(r) == _filterStage;
+          : _filterStage == 0
+          ? stage == 0 && !r.isDisapproved
+          : _filterStage == 1
+          ? isInReview
+          : _filterStage == 2
+          ? isCompleted
+          : !r.isDisapproved && stage == _filterStage;
       return matchesQuery && matchesFilter;
     }).toList();
 
@@ -205,6 +215,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   const SizedBox(width: 8),
                   _filterChip(
                     colors,
+                    label: 'In Review',
+                    selected: _filterStage == 1,
+                    onTap: () => setState(() => _filterStage = 1),
+                  ),
+                  const SizedBox(width: 8),
+                  _filterChip(
+                    colors,
+                    label: 'Completed',
+                    selected: _filterStage == 2,
+                    onTap: () => setState(() => _filterStage = 2),
+                  ),
+                  const SizedBox(width: 8),
+                  _filterChip(
+                    colors,
                     label: 'Not submitted',
                     selected: _filterStage == 0,
                     onTap: () => setState(() => _filterStage = 0),
@@ -216,16 +240,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     selected: _filterStage == -1,
                     onTap: () => setState(() => _filterStage = -1),
                   ),
-                  const SizedBox(width: 8),
-                  for (var n = 1; n <= 4; n++) ...[
-                    _filterChip(
-                      colors,
-                      label: ReportsStore.stageLabels[n - 1],
-                      selected: _filterStage == n,
-                      onTap: () => setState(() => _filterStage = n),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
                 ],
               ),
             ),
@@ -321,27 +335,40 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  /// Summary of all loaded reports by backend stage
-  /// (pending, department, HR, accounting).
+  /// Summary of all loaded reports by status.
   Widget _summaryCard(AppColors colors, List<ReportItem> all) {
     final total = all.length;
-    final counts = List<int>.filled(5, 0);
-    for (final r in all) {
-      final stage = _store.stageOf(r);
-      counts[stage == 0 ? 0 : stage]++;
-    }
-    String pct(int n) => '${(n * 100 / total).round()}%';
+    var notSubmittedCount = 0;
+    var inReviewCount = 0;
+    var completedCount = 0;
+    var disapprovedCount = 0;
 
-    final dots = <Color>[
-      colors.textSecondary,
-      colors.textSecondary,
-      colors.warning,
-      colors.info,
-      colors.success,
+    for (final r in all) {
+      if (r.isDisapproved) {
+        disapprovedCount++;
+      } else {
+        final stage = _store.stageOf(r);
+        if (stage == 0) {
+          notSubmittedCount++;
+        } else if (r.payrollStatus == PayrollStatus.received ||
+            stage >= r.totalStages) {
+          completedCount++;
+        } else {
+          inReviewCount++;
+        }
+      }
+    }
+    String pct(int n) => total == 0 ? '0%' : '${(n * 100 / total).round()}%';
+
+    final categories = [
+      ('Not submitted', notSubmittedCount, colors.textSecondary),
+      ('In Review', inReviewCount, colors.warning),
+      ('Completed', completedCount, colors.success),
+      ('Disapproved', disapprovedCount, colors.error),
     ];
     final segments = <(int, Color)>[
-      for (var i = 0; i < 5; i++)
-        if (counts[i] > 0) (counts[i], dots[i]),
+      for (final c in categories)
+        if (c.$2 > 0) (c.$2, c.$3),
     ];
 
     return SectionCard(
@@ -373,14 +400,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (var i = 0; i < 5; i++)
+              for (final c in categories)
                 Expanded(
                   child: _summaryStat(
                     colors,
-                    i == 0 ? 'Not submitted' : ReportsStore.stageLabels[i - 1],
-                    counts[i],
-                    pct(counts[i]),
-                    dots[i],
+                    c.$1,
+                    c.$2,
+                    pct(c.$2),
+                    c.$3,
                   ),
                 ),
             ],
@@ -467,18 +494,30 @@ class _ReportsScreenState extends State<ReportsScreen> {
   ) {
     final isFocused = report.id == widget.focusedReportId;
     final s = ArService().summarize(report);
+    final totalStages = report.totalStages;
+    final currentStageNum = report.activeStageNumber;
+    final stageName = _store.stageNameOf(report);
+    final notSubmitted = _store.stageOf(report) == 0;
+    final isDone = !report.isDisapproved &&
+        !notSubmitted &&
+        (currentStageNum >= totalStages ||
+            report.payrollStatus == PayrollStatus.received);
+
     final dtrProgress = report.dtrStatus == null
         ? 0
         : report.dtrStatus == 'approved'
         ? 100
-        : ((report.dtrStage - 1) / 3 * 100).round().clamp(0, 100);
+        : ((report.dtrActiveStageNumber - 1) /
+                (report.dtrTotalStages > 1 ? report.dtrTotalStages - 1 : 1) *
+                100)
+            .round()
+            .clamp(0, 100);
     final combinedPercent = s.total == 0
         ? dtrProgress
         : ((s.percent + dtrProgress) / 2).round();
-    final stage = s.total == 0
-        ? _store.stageOf(report)
-        : ((combinedPercent / 100) * 4).ceil().clamp(1, 4);
-    final notSubmitted = _store.stageOf(report) == 0;
+    final effectiveStage = s.total == 0
+        ? currentStageNum
+        : ((combinedPercent / 100) * totalStages).ceil().clamp(1, totalStages);
 
     return SectionCard(
       padding: EdgeInsets.zero,
@@ -533,16 +572,41 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (report.isPastFlow) ...[
+                      Container(
+                        margin: const EdgeInsets.only(right: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.border.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'Past Flow',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                     Flexible(
                       child: StatusBadge(
                         label: report.isDisapproved
                             ? 'Disapproved'
-                            : ReportsStore.stageLabel(_store.stageOf(report)),
+                            : notSubmitted
+                            ? 'Not submitted'
+                            : isDone
+                            ? 'Completed'
+                            : stageName,
                         kind: report.isDisapproved
                             ? StatusColorKind.error
                             : notSubmitted
                             ? StatusColorKind.neutral
-                            : _store.stageOf(report) == 4
+                            : isDone
                             ? StatusColorKind.success
                             : StatusColorKind.info,
                       ),
@@ -620,8 +684,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                           ? 'Action Required · Disapproved'
                           : s.total == 0
                           ? notSubmitted
-                                ? 'Stage 0 of 4 · Not submitted'
-                                : 'Stage $stage of 4 · ${ReportsStore.stageLabels[stage - 1]}'
+                                ? 'Not submitted'
+                                : isDone
+                                ? 'All $totalStages stages verified'
+                                : 'Stage $currentStageNum of $totalStages · $stageName'
+                          : isDone
+                          ? 'All $totalStages stages verified'
                           : '$combinedPercent% average · ${s.total} ARs + DTR',
                       style: TextStyle(
                         color: report.isDisapproved
@@ -636,7 +704,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    for (var n = 1; n <= 4; n++) ...[
+                    for (var n = 1; n <= totalStages; n++) ...[
                       if (n > 1) const SizedBox(width: 4),
                       Expanded(
                         child: Container(
@@ -646,8 +714,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                 ? (n == 1
                                       ? colors.error
                                       : colors.border.withValues(alpha: 0.5))
-                                : n <= stage
-                                ? (stage == 4
+                                : notSubmitted
+                                ? colors.border.withValues(alpha: 0.5)
+                                : n <= effectiveStage
+                                ? (isDone
                                       ? colors.success
                                       : colors.accentActive)
                                 : colors.border.withValues(alpha: 0.5),
