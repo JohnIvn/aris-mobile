@@ -185,10 +185,12 @@ class AuthService extends ChangeNotifier {
 
       if (e.statusCode == 404) {
         _needsSignUp = true;
+        _error = 'No ARIS account is linked to this Google account.';
         debugPrint('[OAuth] Account not found. Sign-up required.');
       } else if (!e.cancelled || kDebugMode) {
         _error = e.message;
       }
+      await _signOutGoogleSilently();
     } catch (e, st) {
       debugPrint('[OAuth] Unexpected error: $e');
       debugPrint('[OAuth] Stack trace:\n$st');
@@ -198,6 +200,7 @@ class AuthService extends ChangeNotifier {
       _error = kDebugMode
           ? 'Sign-in failed: $e'
           : 'Sign-in failed. Please try again.';
+      await _signOutGoogleSilently();
     }
 
     debugPrint('[OAuth] Final status: $_status');
@@ -254,17 +257,25 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
-    try {
-      await _google.signOut();
-    } catch (_) {}
     await _clear();
     notifyListeners();
   }
 
   // --------------------------------------------------------------- private
 
+  Future<void> _signOutGoogleSilently() async {
+    try {
+      await _google.signOut();
+    } catch (e) {
+      debugPrint('[OAuth] Google signOut failed: $e');
+    }
+  }
+
   Future<String> _getIdToken() async {
     try {
+      // Clear any cached Google account so a failed/wrong account does not
+      // auto-select on the next sign-in attempt.
+      await _signOutGoogleSilently();
       final account = await _google.signIn();
       if (account == null) {
         throw AuthException('Sign-in cancelled', cancelled: true);
@@ -385,6 +396,7 @@ class AuthService extends ChangeNotifier {
     _needsSignUp = false;
     _pendingIdToken = null;
     _status = AuthStatus.unauthenticated;
+    await _signOutGoogleSilently();
     try {
       await _storage.deleteAll();
     } catch (e) {
