@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 
-import '../models/report_item.dart';
 import '../stores/report_stores.dart';
 import '../theme/app_colors.dart';
 import '../theme/theme_scope.dart';
 import '../widgets/section_card.dart';
+import 'ar_submit_screen.dart';
+import 'dtr_submit_screen.dart';
 
 class SubmitScreen extends StatefulWidget {
   const SubmitScreen({super.key});
@@ -15,8 +16,6 @@ class SubmitScreen extends StatefulWidget {
 
 class _SubmitScreenState extends State<SubmitScreen> {
   final _store = ReportsStore();
-  String? _selectedReportId;
-  bool _submitting = false;
 
   @override
   void initState() {
@@ -30,9 +29,7 @@ class _SubmitScreenState extends State<SubmitScreen> {
       listenable: _store,
       builder: (context, _) {
         final colors = ThemeScope.colorsOf(context);
-        final report = _selectedReportId == null
-            ? (_store.reports.isEmpty ? null : _store.reports.first)
-            : _store.byId(_selectedReportId!);
+        final latest = _store.reports.isEmpty ? null : _store.reports.first;
 
         return Container(
           color: colors.canvas,
@@ -49,70 +46,69 @@ class _SubmitScreenState extends State<SubmitScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Choose what you want to send for review.',
+                'Choose what you want to prepare and send for review.',
                 style: TextStyle(color: colors.textSecondary),
               ),
               const SizedBox(height: 20),
               _choiceCard(
                 colors,
                 icon: Icons.access_time_rounded,
-                title: 'DTR',
+                title: 'DTR · Daily Time Record',
                 description:
-                    'Submit all attendance records for one half-month period.',
-                enabled: true,
-                onTap: () => _submitDtr(context, report),
+                    'Review biometric logs for a semi-monthly period and submit.',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const DtrSubmitScreen(),
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 12),
               _choiceCard(
                 colors,
                 icon: Icons.description_outlined,
-                title: 'AR',
+                title: 'AR · Accomplishment Report',
                 description:
-                    'Submit completed Meet sessions for one half-month period.',
-                enabled: report != null && report.arTaskTally == 0,
-                unavailableLabel: report != null && report.arTaskTally > 0
-                    ? 'Submitted'
-                    : null,
-                onTap: () => _submitAr(context, report),
+                    'Sync Google Meet sessions or add courses, preview, and submit.',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const ArSubmitScreen(),
+                    ),
+                  );
+                },
               ),
-              if (report != null) ...[
+              if (latest != null) ...[
                 const SizedBox(height: 20),
                 SectionCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Submission period',
+                        'LATEST PERIOD',
                         style: TextStyle(
                           color: colors.textSecondary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
                         ),
                       ),
-                      DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: report.id,
-                          isExpanded: true,
-                          dropdownColor: colors.surface,
-                          items: [
-                            for (final item in _store.reports)
-                              DropdownMenuItem(
-                                value: item.id,
-                                child: Text(item.periodLabel),
-                              ),
-                          ],
-                          onChanged: _submitting
-                              ? null
-                              : (id) => setState(() {
-                                  _selectedReportId = id;
-                                }),
-                        ),
-                      ),
+                      const SizedBox(height: 6),
                       Text(
-                        '${_store.dtrEntriesOf(report).length} daily records will be submitted together.',
+                        latest.periodLabel,
+                        style: TextStyle(
+                          color: colors.text,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'DTR: ${_store.dtrEntriesOf(latest).length} logged · AR: ${latest.arTaskTally > 0 ? 'Submitted' : 'Not yet submitted'}',
                         style: TextStyle(
                           color: colors.textSecondary,
-                          fontSize: 12,
+                          fontSize: 12.5,
                         ),
                       ),
                     ],
@@ -144,87 +140,37 @@ class _SubmitScreenState extends State<SubmitScreen> {
     required IconData icon,
     required String title,
     required String description,
-    required bool enabled,
-    String? unavailableLabel,
-    VoidCallback? onTap,
+    required VoidCallback onTap,
   }) {
     return SectionCard(
       child: ListTile(
         contentPadding: EdgeInsets.zero,
-        leading: Icon(
-          icon,
-          color: enabled ? colors.accentActive : colors.textSecondary,
-          size: 28,
+        leading: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: colors.accentActive.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(icon, color: colors.accentActive, size: 24),
         ),
         title: Text(
           title,
-          style: TextStyle(color: colors.text, fontWeight: FontWeight.w700),
+          style: TextStyle(
+            color: colors.text,
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+          ),
         ),
-        subtitle: Text(description),
-        trailing: enabled
-            ? Icon(Icons.chevron_right, color: colors.accentActive)
-            : Text(unavailableLabel ?? 'Soon'),
-        onTap: enabled ? onTap : null,
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(
+            description,
+            style: TextStyle(color: colors.textSecondary, fontSize: 12.5),
+          ),
+        ),
+        trailing: Icon(Icons.chevron_right, color: colors.accentActive),
+        onTap: onTap,
       ),
     );
-  }
-
-  Future<void> _submitDtr(BuildContext context, ReportItem? report) async {
-    if (report == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No DTR periods available.')),
-      );
-      return;
-    }
-    final entries = _store.dtrEntriesOf(report);
-    if (entries.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('No DTR records for ${report.periodLabel}.')),
-      );
-      return;
-    }
-
-    setState(() => _submitting = true);
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await _store.submitDtrMonth(report);
-      if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('${report.periodLabel} DTR submitted for review.'),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text(error.toString())));
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
-
-  Future<void> _submitAr(BuildContext context, ReportItem? report) async {
-    if (report == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('No AR periods available.')));
-      return;
-    }
-
-    setState(() => _submitting = true);
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await _store.submitArPeriod(report);
-      if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('${report.periodLabel} AR submitted for review.'),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text(error.toString())));
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
   }
 }

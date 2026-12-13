@@ -163,23 +163,31 @@ class _ArDocumentPreviewState extends State<ArDocumentPreview> {
               }
 
               final result = snap.data!;
+              final previewMaxHeight = (MediaQuery.sizeOf(context).height * 0.48)
+                  .clamp(260.0, 440.0);
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Expanded(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 260),
                         child: Text(
                           result.generatedFromTemplate
                               ? '${result.fileName} · Generated from main AR template'
                               : result.fileName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: colors.textSecondary,
                             fontSize: 11.5,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
                       _ViewModeToggle(
                         mode: _mode,
                         colors: colors,
@@ -190,7 +198,7 @@ class _ArDocumentPreviewState extends State<ArDocumentPreview> {
                   const SizedBox(height: 10),
                   Container(
                     width: double.infinity,
-                    constraints: const BoxConstraints(maxHeight: 420),
+                    constraints: BoxConstraints(maxHeight: previewMaxHeight),
                     decoration: BoxDecoration(
                       color: const Color(0xFFE5E9E6),
                       borderRadius: BorderRadius.circular(12),
@@ -241,6 +249,8 @@ class _FullScreenDocxPreviewState extends State<_FullScreenDocxPreview> {
         elevation: 0,
         title: Text(
           widget.result.fileName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: colors.text,
             fontSize: 15,

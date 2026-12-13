@@ -177,16 +177,6 @@ class ReportsStore extends ChangeNotifier {
 
   /// Submits every DTR row in [report]'s payroll period for review.
   Future<void> submitDtrMonth(ReportItem report) async {
-    final base = AppEnv.serverUrl;
-    if (base.isEmpty) {
-      throw StateError('SERVER_URL is not set in .env');
-    }
-    final a = auth;
-    final token = a?.token;
-    if (a == null || token == null || token.isEmpty) {
-      throw Exception('Not signed in.');
-    }
-
     final entries = dtrEntriesOf(report);
     if (entries.isEmpty) {
       throw Exception('There are no DTR records for ${report.periodLabel}.');
@@ -202,19 +192,34 @@ class ReportsStore extends ChangeNotifier {
         (isFirstHalf
             ? DateTime(year, month, 15)
             : DateTime(year, month + 1, 0));
+    await submitDtrPeriod(periodStart: firstDay, periodEnd: lastDay);
+  }
+
+  /// Submits DTR biometric records for `[periodStart]..[periodEnd]`.
+  Future<void> submitDtrPeriod({
+    required DateTime periodStart,
+    required DateTime periodEnd,
+  }) async {
+    final base = AppEnv.serverUrl;
+    if (base.isEmpty) {
+      throw StateError('SERVER_URL is not set in .env');
+    }
+    final a = auth;
+    final token = a?.token;
+    if (a == null || token == null || token.isEmpty) {
+      throw Exception('Not signed in.');
+    }
+
     String dateOnly(DateTime date) =>
         '${date.year.toString().padLeft(4, '0')}-'
         '${date.month.toString().padLeft(2, '0')}-'
         '${date.day.toString().padLeft(2, '0')}';
     final payload = {
-      'periodStart': dateOnly(firstDay),
-      'periodEnd': dateOnly(lastDay),
+      'periodStart': dateOnly(periodStart),
+      'periodEnd': dateOnly(periodEnd),
     };
     final uri = Uri.parse(
       '${base.replaceAll(RegExp(r'/+$'), '')}/professor/dtr-submissions',
-    );
-    debugPrint(
-      '[ReportsStore] Submitting DTR data:\n${const JsonEncoder.withIndent('  ').convert(payload)}',
     );
     final res = await http
         .post(
@@ -241,6 +246,8 @@ class ReportsStore extends ChangeNotifier {
           : 'status ${res.statusCode}';
       throw Exception('Could not submit DTR: $message');
     }
+
+    await load();
   }
 
   /// Submits completed Google Meet sessions as an AR for one payroll period.
@@ -414,6 +421,22 @@ class ReportsStore extends ChangeNotifier {
         'remark': 'Received and queued for review.',
       },
     };
+
+    await submitArPayload(payload);
+  }
+
+  /// Submits an Accomplishment Report payload to
+  /// `POST /professor/accomplishment-reports` and reloads reports.
+  Future<void> submitArPayload(Map<String, Object?> payload) async {
+    final base = AppEnv.serverUrl;
+    if (base.isEmpty) {
+      throw StateError('SERVER_URL is not set in .env');
+    }
+    final a = auth;
+    final token = a?.token;
+    if (a == null || token == null || token.isEmpty) {
+      throw Exception('Not signed in.');
+    }
 
     final uri = Uri.parse(
       '${base.replaceAll(RegExp(r'/+$'), '')}/professor/accomplishment-reports',
