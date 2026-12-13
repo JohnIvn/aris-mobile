@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 
+import '../models/history_record.dart';
 import '../models/report_item.dart';
 import '../models/status.dart';
 import '../services/ar_service.dart';
+import '../services/auth_scope.dart';
+import '../services/history_service.dart';
 import '../stores/report_stores.dart';
 import '../theme/app_colors.dart';
 import '../theme/theme_scope.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_badge.dart';
+import 'history_detail_screen.dart';
 import 'records_screen.dart';
 import 'report_detail_screen.dart';
 
@@ -26,7 +30,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
   final _searchController = TextEditingController();
   String _query = '';
   int? _filterStage; // null = All, else backend stage 1-4
-  int _viewIndex = 0; // 0 = Current, 1 = Records
+  int _viewIndex = 0; // 0 = Current, 1 = History, 2 = Records
+
+  // History records paired with aris-app (/audit?email=...)
+  final _historySearchController = TextEditingController();
+  String _historyQuery = '';
+  String _historyFilter = 'All'; // All | AR | DTR | Approved | Pending | Rejected
+  List<HistoryRecord> _historyRecords = const [];
+  bool _historyLoading = false;
+  bool _historyLoadedOnce = false;
+  String? _historyError;
 
   @override
   void initState() {
@@ -48,7 +61,35 @@ class _ReportsScreenState extends State<ReportsScreen> {
   void dispose() {
     _scroll.dispose();
     _searchController.dispose();
+    _historySearchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    if (_historyLoading) return;
+    setState(() {
+      _historyLoading = true;
+      _historyError = null;
+    });
+    try {
+      final auth = AuthScope.of(context);
+      final items = await HistoryService.fetch(auth);
+      if (!mounted) return;
+      setState(() {
+        _historyRecords = items;
+        _historyLoadedOnce = true;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _historyError = e.toString().replaceFirst('Exception: ', '');
+        _historyLoadedOnce = true;
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _historyLoading = false);
+      }
+    }
   }
 
   void _onScroll() {
@@ -93,6 +134,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
           Expanded(
             child: _viewIndex == 0
                 ? _currentView(colors)
+                : _viewIndex == 1
+                ? _historyView(colors)
                 : const RecordsScreen(embedded: true),
           ),
         ],
@@ -101,7 +144,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _segmentedToggle(AppColors colors) {
-    const segments = ['Current', 'Records'];
+    const segments = ['Current', 'History', 'Records'];
 
     return Container(
       height: 42,
@@ -121,7 +164,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
               label: segments[i],
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _viewIndex = i),
+                onTap: () {
+                  setState(() => _viewIndex = i);
+                  if (i == 1 && !_historyLoadedOnce && !_historyLoading) {
+                    _loadHistory();
+                  }
+                },
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
                   alignment: Alignment.center,
@@ -853,5 +901,242 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (diff <= 0) return 'today';
     if (diff == 1) return 'yesterday';
     return '$diff days ago';
+  }
+
+  Widget _historyView(AppColors colors) {
+    const filters = ['All', 'AR', 'DTR', 'Approved', 'Pending', 'Rejected'];
+    final q = _historyQuery.trim().toLowerCase();
+
+    final filtered = _historyRecords.where((r) {
+      if (_historyFilter == 'AR' && r.type != 'AR') return false;
+      if (_historyFilter == 'DTR' && r.type != 'DTR') return false;
+      if (_historyFilter == 'Approved' && !r.isApproved) return false;
+      if (_historyFilter == 'Pending' &&
+          (r.isApproved || r.isRejected)) {
+        return false;
+      }
+      if (_historyFilter == 'Rejected' && !r.isRejected) return false;
+
+      if (q.isNotEmpty) {
+        return r.period.toLowerCase().contains(q) ||
+            r.reference.toLowerCase().contains(q) ||
+            r.stage.toLowerCase().contains(q) ||
+            r.facultyName.toLowerCase().contains(q);
+      }
+      return true;
+    }).toList();
+
+    return RefreshIndicator(
+      onRefresh: _loadHistory,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _searchField(
+                    colors,
+                    controller: _historySearchController,
+                    hint: 'Search by period, reference, or stage',
+                    onChanged: (v) => setState(() => _historyQuery = v),
+                    onClear: () => setState(() => _historyQuery = ''),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 38,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                itemCount: filters.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) {
+                  final f = filters[idx];
+                  return _filterChip(
+                    colors,
+                    label: f,
+                    selected: _historyFilter == f,
+                    onTap: () => setState(() => _historyFilter = f),
+                  );
+                },
+              ),
+            ),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          if (_historyLoading && _historyRecords.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: CircularProgressIndicator(color: colors.accentActive),
+              ),
+            )
+          else if (_historyError != null && _historyRecords.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              sliver: SliverToBoxAdapter(
+                child: SectionCard(
+                  child: Column(
+                    children: [
+                      Text(
+                        _historyError!,
+                        style: TextStyle(color: colors.error, fontSize: 13),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      TextButton(
+                        onPressed: _loadHistory,
+                        child: Text(
+                          'Retry',
+                          style: TextStyle(color: colors.accentActive),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else if (filtered.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+              sliver: SliverToBoxAdapter(
+                child: SectionCard(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: Center(
+                      child: Text(
+                        _historyRecords.isEmpty
+                            ? 'No submission history records yet.'
+                            : 'No history records match your filters.',
+                        style: TextStyle(
+                          color: colors.textSecondary,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, i) => _historyCard(context, colors, filtered[i]),
+                  childCount: filtered.length,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _historyCard(
+    BuildContext context,
+    AppColors colors,
+    HistoryRecord item,
+  ) {
+    final StatusColorKind kind = item.isApproved
+        ? StatusColorKind.success
+        : item.isRejected
+        ? StatusColorKind.error
+        : StatusColorKind.warning;
+
+    final isDtr = item.type == 'DTR';
+    final pillColor = isDtr ? colors.accentActive : colors.info;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: GestureDetector(
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => HistoryDetailScreen(record: item),
+            ),
+          );
+        },
+        child: SectionCard(
+          child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: pillColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    item.type,
+                    style: TextStyle(
+                      color: pillColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    item.period,
+                    style: TextStyle(
+                      color: colors.text,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                StatusBadge(label: item.status, kind: kind),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              item.reference,
+              style: TextStyle(
+                color: colors.textSecondary,
+                fontSize: 12,
+                fontFamily: 'monospace',
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Stage: ${item.stage}',
+                  style: TextStyle(
+                    color: colors.info,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  item.submitted,
+                  style: TextStyle(
+                    color: colors.textSecondary,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        ),
+      ),
+    );
   }
 }
