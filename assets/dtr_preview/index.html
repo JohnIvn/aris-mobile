@@ -1,0 +1,20 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:">
+  <style>
+    body { margin: 0; background: #e5e9e6; font: 14px sans-serif; }
+    #status { text-align: center; padding: 1rem; }
+    #pages .docx-wrapper { padding: 12px; background: transparent; }
+  </style>
+  <script src="jszip.min.js" defer></script>
+  <script src="docx-preview.min.js" defer></script>
+  <script src="viewer.js" defer></script>
+</head>
+<body>
+  <div id="status" role="status">Rendering pages…</div>
+  <main id="pages"></main>
+</body>
+</html>

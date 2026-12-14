@@ -5,6 +5,7 @@ import '../models/status.dart';
 import '../theme/app_colors.dart';
 import '../theme/theme_scope.dart';
 import '../widgets/ar_document_preview.dart';
+import '../widgets/dtr_document_preview.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_badge.dart';
 
@@ -318,7 +319,10 @@ class HistoryDetailScreen extends StatelessWidget {
 
           if (record.type == 'AR' || record.type == 'DTR') ...[
             const SizedBox(height: 12),
-            ArDocumentPreview(record: record),
+            if (record.type == 'DTR')
+              DtrDocumentPreview(record: record)
+            else
+              ArDocumentPreview(record: record),
           ],
         ],
       ),

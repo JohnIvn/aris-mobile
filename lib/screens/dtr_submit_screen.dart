@@ -10,7 +10,7 @@ import '../services/dtr_service.dart';
 import '../stores/report_stores.dart';
 import '../theme/app_colors.dart';
 import '../theme/theme_scope.dart';
-import '../widgets/ar_document_preview.dart';
+import '../widgets/dtr_document_preview.dart';
 import '../widgets/section_card.dart';
 
 enum _DtrHalf { first, second }
@@ -253,9 +253,8 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                 ),
               ),
             ),
-            body: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [ArDocumentPreview(record: record)],
+            body: SafeArea(
+              child: DtrDocumentPreview(record: record, fullScreen: true),
             ),
           ),
         ),
