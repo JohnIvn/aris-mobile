@@ -43,15 +43,18 @@ class DtrService {
     required String startDate,
     required String endDate,
   }) async {
-    // The server identifies the user from the Bearer token and automatically
-    // restricts transactions to their `biometrics_emp_id` via `user_id_biometrics`,
-    // matching the behavior of aris-app (emp_code: "").
-    final punches = await _fetchAllPunches(
+    final punches = await fetchTransactions(
       startDate: startDate,
       endDate: endDate,
     );
     return _computeEntries(punches, startDate: startDate, endDate: endDate);
   }
+
+  /// Returns every raw attendance transaction for an inclusive date range.
+  Future<List<AttendanceTransaction>> fetchTransactions({
+    required String startDate,
+    required String endDate,
+  }) => _fetchAllPunches(startDate: startDate, endDate: endDate);
 
   /// Discovers all YYYY-MM months that have biometric punch records in
   /// `attendance_transactions` plus the current month, matching aris-app's

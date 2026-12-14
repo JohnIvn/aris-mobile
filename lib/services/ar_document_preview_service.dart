@@ -158,6 +158,12 @@ class ArDocumentPreviewService {
       );
     }
 
+    if (record.type == 'DTR') {
+      throw Exception(
+        'No generated DTR document is attached to this submission.',
+      );
+    }
+
     final templateBytes = await _fetchMainArTemplate(auth);
     final templateBlocks = _parseDocx(
       templateBytes,
@@ -212,9 +218,7 @@ class ArDocumentPreviewService {
       } catch (_) {}
     }
 
-    final xmlDoc = XmlDocument.parse(
-      utf8.decode(docFile.content as List<int>),
-    );
+    final xmlDoc = XmlDocument.parse(utf8.decode(docFile.content as List<int>));
     final body = xmlDoc.findAllElements('w:body').firstOrNull;
     if (body == null) return const [];
 
@@ -250,9 +254,9 @@ class ArDocumentPreviewService {
   }) {
     final hasPageBreak =
         p.findAllElements('w:pageBreakBefore').isNotEmpty ||
-        p.findAllElements('w:br').any(
-          (br) => br.getAttribute('w:type') == 'page',
-        );
+        p
+            .findAllElements('w:br')
+            .any((br) => br.getAttribute('w:type') == 'page');
     if (hasPageBreak && out.isNotEmpty) {
       out.add(const DocxPageBreakBlock());
     }
@@ -314,7 +318,8 @@ class ArDocumentPreviewService {
             .findAllElements('w:shd')
             .firstOrNull
             ?.getAttribute('w:fill');
-        final shaded = shd != null && shd.isNotEmpty && shd != 'auto' && shd != 'FFFFFF';
+        final shaded =
+            shd != null && shd.isNotEmpty && shd != 'auto' && shd != 'FFFFFF';
         final jc = tc
             .findAllElements('w:jc')
             .firstOrNull
@@ -412,16 +417,36 @@ class ArDocumentPreviewService {
           DocxTableCell(text: tbl.title.toUpperCase(), bold: true),
         ],
         const [
-          DocxTableCell(text: 'Code', bold: true, align: 'center', shaded: true),
+          DocxTableCell(
+            text: 'Code',
+            bold: true,
+            align: 'center',
+            shaded: true,
+          ),
           DocxTableCell(
             text: 'Program, Year & Section',
             bold: true,
             align: 'center',
             shaded: true,
           ),
-          DocxTableCell(text: 'Units', bold: true, align: 'center', shaded: true),
-          DocxTableCell(text: 'Days', bold: true, align: 'center', shaded: true),
-          DocxTableCell(text: 'Time', bold: true, align: 'center', shaded: true),
+          DocxTableCell(
+            text: 'Units',
+            bold: true,
+            align: 'center',
+            shaded: true,
+          ),
+          DocxTableCell(
+            text: 'Days',
+            bold: true,
+            align: 'center',
+            shaded: true,
+          ),
+          DocxTableCell(
+            text: 'Time',
+            bold: true,
+            align: 'center',
+            shaded: true,
+          ),
           DocxTableCell(
             text: 'Campus',
             bold: true,

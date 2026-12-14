@@ -1,11 +1,16 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
-import '../models/dtr_entry.dart';
+import '../models/attendance_transaction.dart';
+import '../models/history_record.dart';
 import '../services/auth_scope.dart';
+import '../services/dtr_export_service.dart';
 import '../services/dtr_service.dart';
 import '../stores/report_stores.dart';
 import '../theme/app_colors.dart';
 import '../theme/theme_scope.dart';
+import '../widgets/ar_document_preview.dart';
 import '../widgets/section_card.dart';
 
 enum _DtrHalf { first, second }
@@ -36,19 +41,18 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
   late String _selectedMonth;
   late _DtrHalf _half;
   List<String> _availableMonths = const [];
-  List<DtrEntry> _entries = const [];
+  List<AttendanceTransaction> _punches = const [];
   bool _loadingMonths = true;
   bool _loadingEntries = false;
   bool _submitting = false;
-  bool _loggedOnly = true;
+  bool _preparingPreview = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
-    _selectedMonth =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    _selectedMonth = '${now.year}-${now.month.toString().padLeft(2, '0')}';
     _half = now.day <= 15 ? _DtrHalf.first : _DtrHalf.second;
     _initMonths();
   }
@@ -100,15 +104,16 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     setState(() {
       _loadingEntries = true;
       _error = null;
+      _punches = const [];
     });
     try {
-      final entries = await DtrService().fetchEntries(
+      final punches = await DtrService().fetchTransactions(
         startDate: _dateKey(range.start),
         endDate: _dateKey(range.end),
       );
       if (!mounted) return;
       setState(() {
-        _entries = entries;
+        _punches = punches;
         _loadingEntries = false;
       });
     } catch (e) {
@@ -126,21 +131,12 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     return '${_months[parts[1]! - 1]} ${parts[0]}';
   }
 
-  String _formatEntryDate(DateTime d) {
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    return '${_months[d.month - 1].substring(0, 3)} ${d.day} · ${days[d.weekday - 1]}';
-  }
-
-  List<DtrEntry> get _loggedEntries => _entries
-      .where((e) => e.timeIn != null || e.timeOut != null)
-      .toList();
-
   Future<void> _submit() async {
     final range = _periodRange();
-    if (_loggedEntries.isEmpty) {
+    if (_punches.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('No biometric logs found for ${range.label}.'),
+          content: Text('No biometric transactions found for ${range.label}.'),
         ),
       );
       return;
@@ -150,9 +146,35 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
     try {
+      final exists = await ReportsStore().hasDtrSubmission(range.label);
+      if (exists) {
+        if (!mounted) return;
+        final submitAgain = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('DTR Already Submitted'),
+            content: Text(
+              'You have already submitted a DTR for ${range.label}. '
+              'Would you like to submit it again?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Submit Anyway'),
+              ),
+            ],
+          ),
+        );
+        if (submitAgain != true) return;
+      }
       await ReportsStore().submitDtrPeriod(
         periodStart: range.start,
         periodEnd: range.end,
+        periodLabel: range.label,
       );
       if (!mounted) return;
       messenger.showSnackBar(
@@ -169,13 +191,90 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     }
   }
 
+  Future<void> _openPreview() async {
+    if (_punches.isEmpty) return;
+    final range = _periodRange();
+    setState(() => _preparingPreview = true);
+    try {
+      final preview = await ReportsStore().buildDtrPreview(
+        periodStart: range.start,
+        periodEnd: range.end,
+        periodLabel: range.label,
+      );
+      if (!mounted) return;
+      final record = HistoryRecord(
+        id: 'DTR-PREVIEW',
+        type: 'DTR',
+        period: range.label,
+        reference: 'DTR-PREVIEW',
+        submitted: DateTime.now().toIso8601String(),
+        status: 'Draft',
+        stage: 'Checker',
+        stages: const [],
+        currentStageIndex: 0,
+        isPastFlow: false,
+        event: 'Draft preview',
+        facultyName: preview.facultyName,
+        facultyNumber: preview.facultyNumber,
+        college: preview.college,
+        tables: [
+          HistoryTable(
+            title:
+                'DTR Log Summary — ${_dateKey(range.start)} – ${_dateKey(range.end)}',
+            meta:
+                '${preview.punches.length} punch record${preview.punches.length == 1 ? '' : 's'} logged',
+            columns: const ['Date', 'Time In', 'Time Out', 'Hours'],
+            rows: DtrExportService.punchRows(preview.punches),
+          ),
+        ],
+        reviewer: 'Checker',
+        reviewedAt: '—',
+        remark: 'Draft preview',
+        exportFileName: DtrExportService.fileName(
+          preview.facultyName,
+          range.label,
+        ),
+        exportFileContent: base64Encode(preview.document.bytes),
+      );
+      final colors = ThemeScope.colorsOf(context);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            backgroundColor: colors.canvas,
+            appBar: AppBar(
+              backgroundColor: colors.canvas,
+              elevation: 0,
+              title: Text(
+                'DTR Draft Preview',
+                style: TextStyle(
+                  color: colors.text,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [ArDocumentPreview(record: record)],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    } finally {
+      if (mounted) setState(() => _preparingPreview = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = ThemeScope.colorsOf(context);
     final user = AuthScope.of(context).user;
     final range = _periodRange();
-    final logged = _loggedEntries;
-    final displayed = _loggedOnly ? logged : _entries;
 
     return Scaffold(
       backgroundColor: colors.canvas,
@@ -192,7 +291,9 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
         ),
         actions: [
           IconButton(
-            onPressed: _loadingEntries ? null : _loadEntries,
+            onPressed: _loadingEntries || _preparingPreview
+                ? null
+                : _loadEntries,
             icon: Icon(Icons.refresh_rounded, color: colors.accentActive),
             tooltip: 'Reload biometric logs',
           ),
@@ -231,7 +332,7 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                                 ),
                               )
                               .toList(),
-                          onChanged: _submitting
+                          onChanged: _submitting || _preparingPreview
                               ? null
                               : (val) {
                                   if (val == null) return;
@@ -260,16 +361,8 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                       _sectionTitle(colors, '02 · Faculty Information'),
                       const SizedBox(height: 10),
                       _infoRow(colors, 'Name', user?.name ?? '—'),
-                      _infoRow(
-                        colors,
-                        'Employee ID',
-                        user?.employeeId ?? '—',
-                      ),
-                      _infoRow(
-                        colors,
-                        'Department',
-                        user?.department ?? '—',
-                      ),
+                      _infoRow(colors, 'Employee ID', user?.employeeId ?? '—'),
+                      _infoRow(colors, 'Department', user?.department ?? '—'),
                     ],
                   ),
                 ),
@@ -283,19 +376,7 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                           Expanded(
                             child: _sectionTitle(
                               colors,
-                              '03 · Biometric Logs (${logged.length})',
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () =>
-                                setState(() => _loggedOnly = !_loggedOnly),
-                            child: Text(
-                              _loggedOnly ? 'Show All Days' : 'Logged Only',
-                              style: TextStyle(
-                                color: colors.accentActive,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                              '03 · Biometric Transactions (${_punches.length})',
                             ),
                           ),
                         ],
@@ -311,15 +392,18 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                           padding: const EdgeInsets.symmetric(vertical: 12),
                           child: Text(
                             _error!,
-                            style: TextStyle(color: colors.error, fontSize: 12.5),
+                            style: TextStyle(
+                              color: colors.error,
+                              fontSize: 12.5,
+                            ),
                           ),
                         )
-                      else if (displayed.isEmpty)
+                      else if (_punches.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 20),
                           child: Center(
                             child: Text(
-                              'No biometric records for ${range.label}.',
+                              'No transactions found for ${range.label}.',
                               style: TextStyle(
                                 color: colors.textSecondary,
                                 fontSize: 12.5,
@@ -329,8 +413,8 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                         )
                       else
                         Column(
-                          children: displayed
-                              .map((e) => _entryRow(colors, e))
+                          children: _punches
+                              .map((punch) => _punchRow(colors, punch))
                               .toList(),
                         ),
                     ],
@@ -339,7 +423,7 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
               ],
             ),
           ),
-          _bottomBar(colors, range.label, logged.length),
+          _bottomBar(colors, range.label, _punches.length),
         ],
       ),
     );
@@ -354,7 +438,9 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
             label: '1st Half (1–15)',
             selected: _half == _DtrHalf.first,
             onTap: () {
-              if (_half == _DtrHalf.first || _submitting) return;
+              if (_half == _DtrHalf.first || _submitting || _preparingPreview) {
+                return;
+              }
               setState(() => _half = _DtrHalf.first);
               _loadEntries();
             },
@@ -367,7 +453,11 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
             label: '2nd Half (16–end)',
             selected: _half == _DtrHalf.second,
             onTap: () {
-              if (_half == _DtrHalf.second || _submitting) return;
+              if (_half == _DtrHalf.second ||
+                  _submitting ||
+                  _preparingPreview) {
+                return;
+              }
               setState(() => _half = _DtrHalf.second);
               _loadEntries();
             },
@@ -412,20 +502,13 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     );
   }
 
-  Widget _entryRow(AppColors colors, DtrEntry entry) {
-    final statusColor = switch (entry.status) {
-      DtrDayStatus.present => colors.success,
-      DtrDayStatus.late => colors.warning,
-      DtrDayStatus.missing => colors.error,
-      DtrDayStatus.absent => colors.textSecondary,
-    };
-    final statusText = switch (entry.status) {
-      DtrDayStatus.present => 'Present',
-      DtrDayStatus.late => 'Late',
-      DtrDayStatus.missing => 'Missing',
-      DtrDayStatus.absent => 'No Log',
-    };
-
+  Widget _punchRow(AppColors colors, AttendanceTransaction punch) {
+    final time = punch.punchTime;
+    final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
+    final timeLabel =
+        '$hour:${time.minute.toString().padLeft(2, '0')}:'
+        '${time.second.toString().padLeft(2, '0')} '
+        '${time.hour < 12 ? 'AM' : 'PM'}';
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
@@ -433,50 +516,53 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
           bottom: BorderSide(color: colors.border.withValues(alpha: 0.45)),
         ),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _formatEntryDate(entry.date),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _dateKey(time),
                   style: TextStyle(
                     color: colors.text,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  'In: ${entry.timeIn ?? '—'}  ·  Out: ${entry.timeOut ?? '—'}',
-                  style: TextStyle(color: colors.textSecondary, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              statusText,
-              style: TextStyle(
-                color: statusColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
               ),
-            ),
+              Text(
+                timeLabel,
+                style: TextStyle(
+                  color: colors.text,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Verify: ${punch.verifyTypeDisplay ?? '—'}'
+            '  ·  State: ${punch.punchStateDisplay ?? '—'}',
+            style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Area: ${punch.areaAlias ?? '—'}'
+            '  ·  Terminal: ${punch.terminalAlias ?? punch.terminalSn}',
+            style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
           ),
         ],
       ),
     );
   }
 
-  Widget _bottomBar(AppColors colors, String periodLabel, int loggedCount) {
+  Widget _bottomBar(
+    AppColors colors,
+    String periodLabel,
+    int transactionCount,
+  ) {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
       decoration: BoxDecoration(
@@ -485,54 +571,74 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
       ),
       child: SafeArea(
         top: false,
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    periodLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.text,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    '$loggedCount logged day${loggedCount == 1 ? '' : 's'}',
-                    style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
-                  ),
-                ],
+            Text(
+              periodLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.text,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(width: 12),
-            FilledButton.icon(
-              onPressed:
-                  (_submitting || _loadingEntries || loggedCount == 0)
+            Text(
+              '$transactionCount transaction${transactionCount == 1 ? '' : 's'}',
+              style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                OutlinedButton.icon(
+                  onPressed:
+                      (_submitting ||
+                          _preparingPreview ||
+                          _loadingEntries ||
+                          transactionCount == 0)
                       ? null
-                      : _submit,
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.accentActive,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 12,
+                      : _openPreview,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: colors.accentActive,
+                    side: BorderSide(color: colors.accentActive),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                  ),
+                  icon: const Icon(Icons.visibility_outlined, size: 17),
+                  label: Text(_preparingPreview ? 'Preparing...' : 'Preview'),
                 ),
-              ),
-              icon: _submitting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.send_rounded, size: 17),
-              label: Text(_submitting ? 'Submitting...' : 'Submit DTR'),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed:
+                        (_submitting ||
+                            _preparingPreview ||
+                            _loadingEntries ||
+                            transactionCount == 0)
+                        ? null
+                        : _submit,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colors.accentActive,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    icon: _submitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.send_rounded, size: 17),
+                    label: Text(_submitting ? 'Submitting...' : 'Submit DTR'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

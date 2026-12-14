@@ -316,7 +316,7 @@ class HistoryDetailScreen extends StatelessWidget {
             ],
           ),
 
-          if (record.type == 'AR') ...[
+          if (record.type == 'AR' || record.type == 'DTR') ...[
             const SizedBox(height: 12),
             ArDocumentPreview(record: record),
           ],

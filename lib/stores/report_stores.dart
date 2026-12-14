@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../models/attendance_transaction.dart';
 import '../models/ar_item.dart';
 import '../models/dtr_entry.dart';
 import '../models/report_item.dart';
@@ -10,9 +11,27 @@ import '../models/status.dart';
 import '../models/workflow_stage.dart';
 import '../services/ar_service.dart';
 import '../services/auth_service.dart';
+import '../services/dtr_export_service.dart';
+import '../services/dtr_service.dart';
 import '../services/app_env.dart';
 import '../services/meet_service.dart';
 import '../models/meet_item.dart';
+
+class DtrPreviewData {
+  final List<AttendanceTransaction> punches;
+  final DtrExportResult document;
+  final String facultyName;
+  final String facultyNumber;
+  final String college;
+
+  const DtrPreviewData({
+    required this.punches,
+    required this.document,
+    required this.facultyName,
+    required this.facultyNumber,
+    required this.college,
+  });
+}
 
 /// Single source of truth for reports. Fetches
 /// `GET {SERVER_URL}/reports/mobile?offset=&limit=` with the backend JWT from
@@ -192,13 +211,135 @@ class ReportsStore extends ChangeNotifier {
         (isFirstHalf
             ? DateTime(year, month, 15)
             : DateTime(year, month + 1, 0));
-    await submitDtrPeriod(periodStart: firstDay, periodEnd: lastDay);
+    await submitDtrPeriod(
+      periodStart: firstDay,
+      periodEnd: lastDay,
+      periodLabel: report.periodLabel,
+    );
   }
 
-  /// Submits DTR biometric records for `[periodStart]..[periodEnd]`.
+  /// Checks the audit log for an existing DTR submission in [periodLabel].
+  Future<bool> hasDtrSubmission(String periodLabel) async {
+    final base = AppEnv.serverUrl;
+    if (base.isEmpty) {
+      throw StateError('SERVER_URL is not set in .env');
+    }
+    final a = auth;
+    final token = a?.token;
+    if (a == null || token == null || token.isEmpty) {
+      throw Exception('Not signed in.');
+    }
+
+    final uri = Uri.parse('${base.replaceAll(RegExp(r'/+$'), '')}/audit')
+        .replace(queryParameters: {'email': a.user?.email ?? ''});
+    final response = await http
+        .get(
+          uri,
+          headers: {
+            'Accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await a.signOut();
+      throw Exception('Session expired. Please sign in again.');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(
+        'Could not check previous DTR submissions (${response.statusCode}).',
+      );
+    }
+
+    final body = jsonDecode(response.body);
+    final logs = body is List
+        ? body
+        : body is Map && body['logs'] is List
+        ? body['logs'] as List
+        : const [];
+    return logs.whereType<Map>().any((entry) {
+      final record = entry['record'];
+      return entry['type'] == 'DTR' &&
+          ('${entry['action'] ?? ''}'.contains(periodLabel) ||
+              '${entry['target'] ?? ''}'.contains(periodLabel) ||
+              (record is Map &&
+                  '${record['period'] ?? ''}'.contains(periodLabel)));
+    });
+  }
+
+  /// Builds the same filled DTR document that is attached during submission.
+  Future<DtrPreviewData> buildDtrPreview({
+    required DateTime periodStart,
+    required DateTime periodEnd,
+    required String periodLabel,
+  }) async {
+    final prepared = await _prepareDtrExport(
+      periodStart: periodStart,
+      periodEnd: periodEnd,
+      periodLabel: periodLabel,
+    );
+    return prepared;
+  }
+
+  Future<DtrPreviewData> _prepareDtrExport({
+    required DateTime periodStart,
+    required DateTime periodEnd,
+    required String periodLabel,
+  }) async {
+    final base = AppEnv.serverUrl;
+    if (base.isEmpty) {
+      throw StateError('SERVER_URL is not set in .env');
+    }
+    final a = auth;
+    final token = a?.token;
+    if (a == null || token == null || token.isEmpty) {
+      throw Exception('Not signed in.');
+    }
+    String dateOnly(DateTime date) =>
+        '${date.year.toString().padLeft(4, '0')}-'
+        '${date.month.toString().padLeft(2, '0')}-'
+        '${date.day.toString().padLeft(2, '0')}';
+    final startDate = dateOnly(periodStart);
+    final endDate = dateOnly(periodEnd);
+    final punches = await DtrService().fetchTransactions(
+      startDate: startDate,
+      endDate: endDate,
+    );
+    if (punches.isEmpty) {
+      throw Exception('No biometric transactions found for $periodLabel.');
+    }
+
+    final profile = await _dtrProfile(base, token, a);
+    final facultyName = a.user?.name.toUpperCase() ?? 'FACULTY';
+    final facultyNumber = a.user?.employeeId ?? '—';
+    final college = profile['department']?.toString().trim().isNotEmpty == true
+        ? profile['department'].toString().trim()
+        : a.user?.department?.trim() ?? '';
+    final campus = profile['default_campus']?.toString() ?? '';
+    final document = await DtrExportService.build(
+      auth: a,
+      period: periodLabel,
+      periodStart: startDate,
+      facultyName: facultyName,
+      facultyNumber: facultyNumber,
+      college: college,
+      campus: campus,
+      punches: punches,
+    );
+    return DtrPreviewData(
+      punches: punches,
+      document: document,
+      facultyName: facultyName,
+      facultyNumber: facultyNumber,
+      college: college,
+    );
+  }
+
+  /// Submits DTR transactions, the filled DTR document, and review metadata.
   Future<void> submitDtrPeriod({
     required DateTime periodStart,
     required DateTime periodEnd,
+    required String periodLabel,
   }) async {
     final base = AppEnv.serverUrl;
     if (base.isEmpty) {
@@ -210,13 +351,82 @@ class ReportsStore extends ChangeNotifier {
       throw Exception('Not signed in.');
     }
 
+    final prepared = await _prepareDtrExport(
+      periodStart: periodStart,
+      periodEnd: periodEnd,
+      periodLabel: periodLabel,
+    );
+    final punches = prepared.punches;
+    final stage = await _dtrInitialStage(base, token, a);
+    final facultyName = prepared.facultyName;
+    final facultyNumber = prepared.facultyNumber;
+    final college = prepared.college;
+    final rows = DtrExportService.punchRows(punches);
+    final export = prepared.document;
     String dateOnly(DateTime date) =>
         '${date.year.toString().padLeft(4, '0')}-'
         '${date.month.toString().padLeft(2, '0')}-'
         '${date.day.toString().padLeft(2, '0')}';
-    final payload = {
-      'periodStart': dateOnly(periodStart),
-      'periodEnd': dateOnly(periodEnd),
+    final startDate = dateOnly(periodStart);
+    final endDate = dateOnly(periodEnd);
+    final reference = 'DTR-${DateTime.now().millisecondsSinceEpoch}';
+    final now = DateTime.now();
+    final nowText = now.toIso8601String();
+    final punchCountLabel =
+        '${punches.length} punch record${punches.length == 1 ? '' : 's'}';
+    final reviewer = stage['role_name']?.toString().isNotEmpty == true
+        ? stage['role_name'].toString()
+        : stage['label'].toString();
+    final stageKey = stage['stage_key'].toString();
+    final stageLabel = stage['label'].toString();
+    final stageOrder = _asInt(stage['stage_order'], 1);
+    final payload = <String, Object?>{
+      'id': reference,
+      'reference': reference,
+      'is_revision': false,
+      'type': 'DTR',
+      'period': periodLabel,
+      'units': punchCountLabel,
+      'submitted': now.toLocal().toString(),
+      'status': 'Pending',
+      'stage': stageLabel,
+      'currentStage': stageLabel,
+      'stage_key': stageKey,
+      'approval_stage': stageKey,
+      'stage_order': stageOrder,
+      'email': a.user?.email,
+      'facultyEmail': a.user?.email,
+      'facultyName': facultyName,
+      'facultyNumber': facultyNumber,
+      'event': 'DTR submitted · $periodLabel',
+      'periodStart': startDate,
+      'periodEnd': endDate,
+      'record': {
+        'period': periodLabel,
+        'reference': reference,
+        'email': a.user?.email,
+        'facultyEmail': a.user?.email,
+        'facultyName': facultyName,
+        'facultyNumber': facultyNumber,
+        'college': college,
+        'tables': [
+          {
+            'title': 'DTR Log Summary — $startDate – $endDate',
+            'meta': '$punchCountLabel logged',
+            'columns': const ['Date', 'Time In', 'Time Out', 'Hours'],
+            'rows': rows,
+          },
+        ],
+        'reviewer': reviewer,
+        'reviewedAt': nowText,
+        'remark': 'Received and queued for review.',
+        'templateFields': export.templateFields,
+        'exportFile': {
+          'name': DtrExportService.fileName(facultyName, periodLabel),
+          'mimetype': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'content': base64Encode(export.bytes),
+        },
+      },
     };
     final uri = Uri.parse(
       '${base.replaceAll(RegExp(r'/+$'), '')}/professor/dtr-submissions',
@@ -249,6 +459,91 @@ class ReportsStore extends ChangeNotifier {
 
     await load();
   }
+
+  Future<Map<String, Object?>> _dtrInitialStage(
+    String base,
+    String token,
+    AuthService a,
+  ) async {
+    final fallback = <String, Object?>{
+      'stage_key': 'DTR-AP-STG-1',
+      'label': 'Checker',
+      'role_name': 'Checker',
+      'stage_order': 1,
+    };
+    final response = await http
+        .get(
+          Uri.parse('${base.replaceAll(RegExp(r'/+$'), '')}/approvals/stages')
+              .replace(queryParameters: {'document_type': 'DTR'}),
+          headers: {
+            'Accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await a.signOut();
+      throw Exception('Session expired. Please sign in again.');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      return fallback;
+    }
+    final body = jsonDecode(response.body);
+    final rawStages = body is List
+        ? body
+        : body is Map && body['data'] is List
+        ? body['data'] as List
+        : const [];
+    final stages =
+        rawStages.whereType<Map>().where((stage) {
+          final type = stage['document_type']?.toString();
+          return stage['is_active'] != false &&
+              (type == null || type.isEmpty || type == 'DTR' || type == 'ALL');
+        }).toList()..sort(
+          (left, right) =>
+              _asInt(left['stage_order'])
+                  .compareTo(_asInt(right['stage_order'])),
+        );
+    if (stages.isEmpty) return fallback;
+    final first = Map<String, dynamic>.from(stages.first);
+    return {
+      'stage_key': first['stage_key']?.toString() ?? fallback['stage_key'],
+      'label': first['label']?.toString() ?? fallback['label'],
+      'role_name': first['role_name']?.toString() ?? fallback['role_name'],
+      'stage_order': _asInt(first['stage_order'], 1),
+    };
+  }
+
+  Future<Map<String, dynamic>> _dtrProfile(
+    String base,
+    String token,
+    AuthService a,
+  ) async {
+    final response = await http
+        .get(
+          Uri.parse('${base.replaceAll(RegExp(r'/+$'), '')}/users/me/profile'),
+          headers: {
+            'Accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await a.signOut();
+      throw Exception('Session expired. Please sign in again.');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      return const {};
+    }
+    final body = jsonDecode(response.body);
+    if (body is Map && body['data'] is Map) {
+      return Map<String, dynamic>.from(body['data'] as Map);
+    }
+    return body is Map ? Map<String, dynamic>.from(body) : const {};
+  }
+
+  int _asInt(Object? value, [int fallback = 0]) =>
+      value is num ? value.toInt() : int.tryParse('$value') ?? fallback;
 
   /// Submits completed Google Meet sessions as an AR for one payroll period.
   Future<void> submitArPeriod(ReportItem report) async {
@@ -883,10 +1178,14 @@ class ReportsStore extends ChangeNotifier {
       }
     }
     final isPastFlow = _b(j['isPastFlow'] ?? j['is_past_flow']);
-    final currentStageIndex = _i(j['currentStageIndex'] ?? j['current_stage_index'], 0);
+    final currentStageIndex = _i(
+      j['currentStageIndex'] ?? j['current_stage_index'],
+      0,
+    );
     final currentStageLabel = _s(j['current_stage'] ?? j['currentStage']);
 
-    final dynamic dtrStagesRaw = j['dtr_stages'] ?? j['dtrStages'] ?? j['dtr_workflow_snapshot'];
+    final dynamic dtrStagesRaw =
+        j['dtr_stages'] ?? j['dtrStages'] ?? j['dtr_workflow_snapshot'];
     final List<WorkflowStage> dtrStages = [];
     if (dtrStagesRaw is List) {
       for (final s in dtrStagesRaw) {
@@ -896,8 +1195,13 @@ class ReportsStore extends ChangeNotifier {
       }
     }
     final dtrIsPastFlow = _b(j['dtr_isPastFlow'] ?? j['dtr_is_past_flow']);
-    final dtrCurrentStageIndex = _i(j['dtrCurrentStageIndex'] ?? j['dtr_current_stage_index'], 0);
-    final dtrCurrentStageLabel = _s(j['dtr_current_stage'] ?? j['dtrCurrentStage']);
+    final dtrCurrentStageIndex = _i(
+      j['dtrCurrentStageIndex'] ?? j['dtr_current_stage_index'],
+      0,
+    );
+    final dtrCurrentStageLabel = _s(
+      j['dtr_current_stage'] ?? j['dtrCurrentStage'],
+    );
 
     final stageNo = stages.isNotEmpty
         ? (currentStageIndex + 1).clamp(1, stages.length)
@@ -906,9 +1210,8 @@ class ReportsStore extends ChangeNotifier {
 
     final dtrStage = dtrStages.isNotEmpty
         ? (dtrCurrentStageIndex + 1).clamp(1, dtrStages.length)
-        : _stageNumber(
-            _s(j['dtr_approval_stage'] ?? j['dtrApprovalStage']),
-          ).clamp(1, 4);
+        : _stageNumber(_s(j['dtr_approval_stage'] ?? j['dtrApprovalStage']))
+              .clamp(1, 4);
     final dtrStageValue = _s(j['dtr_approval_stage'] ?? j['dtrApprovalStage']);
     final dtrStatusValue = _s(j['dtr_status'] ?? j['dtrStatus']);
 
@@ -924,7 +1227,9 @@ class ReportsStore extends ChangeNotifier {
     // Backend sends no per-AR approvals: stages before the report's current
     // stage count as approved, the rest are pending.
     final defaultApprovalStages = ApprovalStage.values;
-    final totalStageCount = stages.isNotEmpty ? stages.length : defaultApprovalStages.length;
+    final totalStageCount = stages.isNotEmpty
+        ? stages.length
+        : defaultApprovalStages.length;
     final approvedCount = (stageNo - 1).clamp(0, totalStageCount);
 
     final ars = <ArItem>[
