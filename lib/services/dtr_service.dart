@@ -8,10 +8,9 @@ import '../models/dtr_entry.dart';
 import '../services/app_env.dart';
 import '../services/auth_service.dart';
 
-/// Fetches attendance_transactions from `GET /biometrics/transactions`
-/// for the signed-in user (filtered by their `employee_id` / `emp_code`),
-/// then groups punches by calendar date to produce [DtrEntry] rows — the same
-/// logic used by DtrSubmitPage in aris-app.
+/// Fetches attendance transactions from `GET /biometrics/transactions`.
+/// The API restricts non-admin users to their assigned biometric ID.
+/// [fetchEntries] groups punches by date to produce [DtrEntry] rows.
 ///
 /// Usage:
 /// ```dart
@@ -27,8 +26,7 @@ class DtrService {
   factory DtrService() => _instance;
   DtrService._();
 
-  static const int _pageSize = 2000;
-  static const int _maxPages = 50;
+  static const int _pageSize = 100;
 
   /// Must be set before any fetch (wired in main.dart alongside ReportsStore).
   AuthService? auth;
@@ -109,7 +107,8 @@ class DtrService {
     final token = _token();
     final all = <AttendanceTransaction>[];
 
-    for (var page = 1; page <= _maxPages; page++) {
+    var totalPages = 1;
+    for (var page = 1; page <= totalPages; page++) {
       final uri = Uri.parse('$_base/biometrics/transactions').replace(
         queryParameters: {
           'page': '$page',
@@ -137,6 +136,12 @@ class DtrService {
 
       final body = jsonDecode(res.body);
 
+      if (body is Map &&
+          body['message'] ==
+              'No biometric employee ID is linked to this account.') {
+        throw Exception(body['message']);
+      }
+
       // Guard against API-level errors
       if (body is Map &&
           (body['ok'] == false || body['status'] == 'failure')) {
@@ -152,10 +157,24 @@ class DtrService {
 
       debugPrint('[DtrService] page=$page fetched=${batch.length}');
 
-      if (batch.length < _pageSize) break; // last page
+      final reportedTotalPages = _extractTotalPages(body);
+      if (reportedTotalPages != null) {
+        totalPages = reportedTotalPages;
+      } else if (batch.length >= _pageSize) {
+        totalPages = page + 1;
+      } else {
+        break;
+      }
     }
 
     return all;
+  }
+
+  int? _extractTotalPages(Object? body) {
+    if (body is! Map || body['pagination'] is! Map) return null;
+    final totalPages = (body['pagination'] as Map)['totalPages'];
+    if (totalPages is num) return totalPages.toInt();
+    return int.tryParse(totalPages?.toString() ?? '');
   }
 
   List _extractList(Object? body) {
