@@ -146,16 +146,27 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
     try {
-      final exists = await ReportsStore().hasDtrSubmission(range.label);
-      if (exists) {
+      final existing = await ReportsStore().findDtrSubmission(
+        range.label,
+        _dateKey(range.start),
+      );
+      String? revisionId;
+      if (existing != null) {
         if (!mounted) return;
-        final submitAgain = await showDialog<bool>(
+        if (existing['result'] != 'Rejected') {
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('A DTR for ${range.label} was already submitted.'),
+            ),
+          );
+          return;
+        }
+        final revise = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: const Text('DTR Already Submitted'),
+            title: const Text('Resubmit returned DTR?'),
             content: Text(
-              'You have already submitted a DTR for ${range.label}. '
-              'Would you like to submit it again?',
+              'Update the returned DTR for ${range.label} and send it for review again?',
             ),
             actions: [
               TextButton(
@@ -164,14 +175,16 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(context, true),
-                child: const Text('Submit Anyway'),
+                child: const Text('Resubmit'),
               ),
             ],
           ),
         );
-        if (submitAgain != true) return;
+        if (revise != true) return;
+        revisionId = existing['id'] as String;
       }
       await ReportsStore().submitDtrPeriod(
+        revisionId: revisionId,
         periodStart: range.start,
         periodEnd: range.end,
         periodLabel: range.label,

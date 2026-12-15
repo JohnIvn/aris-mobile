@@ -59,7 +59,7 @@ class HistoryService {
     } else if (payload is Map && payload['logs'] is List) {
       rawLogs = payload['logs'] as List<dynamic>;
     } else {
-      rawLogs = const [];
+      throw const FormatException('Unexpected submission history response.');
     }
 
     return rawLogs

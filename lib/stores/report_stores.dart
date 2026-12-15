@@ -11,11 +11,20 @@ import '../models/status.dart';
 import '../models/workflow_stage.dart';
 import '../services/ar_service.dart';
 import '../services/auth_service.dart';
+import '../services/history_service.dart';
 import '../services/dtr_export_service.dart';
 import '../services/dtr_service.dart';
 import '../services/app_env.dart';
 import '../services/meet_service.dart';
 import '../models/meet_item.dart';
+
+class ArPeriodAlreadySubmitted implements Exception {
+  final String period;
+  const ArPeriodAlreadySubmitted(this.period);
+
+  @override
+  String toString() => 'An AR has already been submitted for $period.';
+}
 
 class DtrPreviewData {
   final List<AttendanceTransaction> punches;
@@ -218,8 +227,8 @@ class ReportsStore extends ChangeNotifier {
     );
   }
 
-  /// Checks the audit log for an existing DTR submission in [periodLabel].
-  Future<bool> hasDtrSubmission(String periodLabel) async {
+  /// Finds the signed-in professor's DTR for this half-month.
+  Future<Map?> findDtrSubmission(String periodLabel, String startDate) async {
     final base = AppEnv.serverUrl;
     if (base.isEmpty) {
       throw StateError('SERVER_URL is not set in .env');
@@ -257,14 +266,16 @@ class ReportsStore extends ChangeNotifier {
         : body is Map && body['logs'] is List
         ? body['logs'] as List
         : const [];
-    return logs.whereType<Map>().any((entry) {
+    for (final entry in logs.whereType<Map>()) {
       final record = entry['record'];
-      return entry['type'] == 'DTR' &&
-          ('${entry['action'] ?? ''}'.contains(periodLabel) ||
-              '${entry['target'] ?? ''}'.contains(periodLabel) ||
-              (record is Map &&
-                  '${record['period'] ?? ''}'.contains(periodLabel)));
-    });
+      if (entry['type'] == 'DTR' &&
+          record is Map &&
+          (record['periodStart'] == startDate ||
+              record['period'] == periodLabel)) {
+        return entry;
+      }
+    }
+    return null;
   }
 
   /// Builds the same filled DTR document that is attached during submission.
@@ -340,6 +351,7 @@ class ReportsStore extends ChangeNotifier {
     required DateTime periodStart,
     required DateTime periodEnd,
     required String periodLabel,
+    String? revisionId,
   }) async {
     final base = AppEnv.serverUrl;
     if (base.isEmpty) {
@@ -381,9 +393,9 @@ class ReportsStore extends ChangeNotifier {
     final stageLabel = stage['label'].toString();
     final stageOrder = _asInt(stage['stage_order'], 1);
     final payload = <String, Object?>{
-      'id': reference,
+      'id': revisionId ?? reference,
       'reference': reference,
-      'is_revision': false,
+      'is_revision': revisionId != null,
       'type': 'DTR',
       'period': periodLabel,
       'units': punchCountLabel,
@@ -452,7 +464,7 @@ class ReportsStore extends ChangeNotifier {
         body = jsonDecode(res.body);
       } catch (_) {}
       final message = body is Map
-          ? (body['error'] ?? body['message'] ?? 'unknown')
+          ? (body['message'] ?? body['error'] ?? 'unknown')
           : 'status ${res.statusCode}';
       throw Exception('Could not submit DTR: $message');
     }
@@ -547,12 +559,6 @@ class ReportsStore extends ChangeNotifier {
 
   /// Submits completed Google Meet sessions as an AR for one payroll period.
   Future<void> submitArPeriod(ReportItem report) async {
-    if (ArService().forReport(report).isNotEmpty || report.arTaskTally > 0) {
-      throw Exception(
-        'An AR has already been submitted for ${report.periodLabel}.',
-      );
-    }
-
     final base = AppEnv.serverUrl;
     if (base.isEmpty) {
       throw StateError('SERVER_URL is not set in .env');
@@ -720,6 +726,45 @@ class ReportsStore extends ChangeNotifier {
     await submitArPayload(payload);
   }
 
+  Future<Set<String>> activeArPeriods() async {
+    final session = auth;
+    final token = session?.token;
+    if (session == null || token == null || token.isEmpty) throw Exception('Not signed in.');
+    final base = AppEnv.serverUrl.replaceAll(RegExp(r'/+$'), '');
+    final response = await http.get(
+      Uri.parse('$base/professor/accomplishment-reports/active-periods'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+    if (response.statusCode == 404) {
+      if (session.user?.email.trim().isNotEmpty != true) {
+        throw Exception('Sign in again to check your submitted AR periods.');
+      }
+      final history = await HistoryService.fetch(session);
+      final periods = <String>{};
+      const returned = {'rejected', 'returned', 'disapproved', 'declined'};
+      for (final report in history) {
+        if (report.type != 'AR' || returned.contains(report.status.trim().toLowerCase())) continue;
+        final parts = RegExp(r'^([A-Za-z]+)\s+(\d{4})\s+(II?)$', caseSensitive: false)
+            .firstMatch(report.period.trim());
+        if (parts == null) throw Exception('Unable to identify the period of a submitted AR.');
+        final month = List.generate(12, (i) => _monthName(i + 1).toLowerCase())
+            .indexOf(parts[1]!.toLowerCase()) + 1;
+        if (month == 0) throw Exception('Unable to identify the month of a submitted AR.');
+        final day = parts[3]!.toUpperCase() == 'I' ? '01' : '16';
+        periods.add('${parts[2]}-${month.toString().padLeft(2, '0')}-$day');
+      }
+      return periods;
+    }
+    if (response.statusCode == 401) {
+      await auth?.signOut();
+      throw Exception('Session expired. Please sign in again.');
+    }
+    if (response.statusCode != 200) {
+      throw Exception('Unable to check submitted AR periods. Please try again.');
+    }
+    return (jsonDecode(response.body) as List).cast<String>().toSet();
+  }
+
   /// Submits an Accomplishment Report payload to
   /// `POST /professor/accomplishment-reports` and reloads reports.
   Future<void> submitArPayload(Map<String, Object?> payload) async {
@@ -733,6 +778,11 @@ class ReportsStore extends ChangeNotifier {
       throw Exception('Not signed in.');
     }
 
+    final isNew = payload['is_revision'] != true;
+    final period = payload['period'].toString();
+    if (isNew && (await activeArPeriods()).contains(payload['periodStart'])) {
+      throw ArPeriodAlreadySubmitted(period);
+    }
     final uri = Uri.parse(
       '${base.replaceAll(RegExp(r'/+$'), '')}/professor/accomplishment-reports',
     );
@@ -752,13 +802,14 @@ class ReportsStore extends ChangeNotifier {
       throw Exception('Session expired. Please sign in again.');
     }
 
+    if (isNew && res.statusCode == 409) throw ArPeriodAlreadySubmitted(period);
     Object? body;
     try {
       body = jsonDecode(res.body);
     } catch (_) {}
-    if (res.statusCode < 200 || res.statusCode >= 300) {
+    if (res.statusCode < 200 || res.statusCode >= 300 || (body is Map && body['ok'] == false)) {
       final message = body is Map
-          ? (body['error'] ?? body['message'] ?? 'unknown')
+          ? (body['message'] ?? body['error'] ?? 'unknown')
           : 'status ${res.statusCode}';
       throw Exception('Could not submit AR: $message');
     }

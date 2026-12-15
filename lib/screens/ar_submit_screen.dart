@@ -128,6 +128,21 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   bool _initialized = false;
   bool _syncingMeet = false;
   bool _submitting = false;
+  Set<String>? _submittedPeriods;
+  bool _periodLookupFailed = false;
+
+  String get _selectedPeriodStart =>
+      '$_selectedMonth-${_half == _ArHalf.first ? '01' : '16'}';
+
+  Future<void> _loadSubmittedPeriods() async {
+    if (_periodLookupFailed) setState(() => _periodLookupFailed = false);
+    try {
+      final periods = await ReportsStore().activeArPeriods();
+      if (mounted) setState(() => _submittedPeriods = periods);
+    } catch (_) {
+      if (mounted) setState(() => _periodLookupFailed = true);
+    }
+  }
 
   static const _maxAttachments = 5;
   static const _maxAttachmentBytes = 5 * 1024 * 1024;
@@ -160,6 +175,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     super.didChangeDependencies();
     if (!_initialized) {
       _initialized = true;
+      _loadSubmittedPeriods();
       final user = AuthScope.of(context).user;
       _facultyNameCtrl.text = user?.name ?? '';
       _facultyNumberCtrl.text = user?.employeeId ?? '';
@@ -550,6 +566,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting || _submittedPeriods?.contains(_selectedPeriodStart) != false) return;
     final messenger = ScaffoldMessenger.of(context);
     if (_facultyNameCtrl.text.trim().isEmpty) {
       messenger.showSnackBar(
@@ -667,6 +684,10 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
         SnackBar(content: Text('${info.label} AR submitted for review.')),
       );
       nav.pop(true);
+    } on ArPeriodAlreadySubmitted catch (error) {
+      if (!mounted) return;
+      setState(() => _submittedPeriods?.add(dateOnly(info.start)));
+      messenger.showSnackBar(SnackBar(content: Text(error.toString())));
     } catch (e) {
       if (!mounted) return;
       messenger.showSnackBar(
@@ -1329,6 +1350,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   }
 
   Widget _bottomBar(AppColors colors, String periodLabel) {
+    final alreadySubmitted = _submittedPeriods?.contains(_selectedPeriodStart) == true;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
       decoration: BoxDecoration(
@@ -1370,7 +1392,9 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: _submitting ? null : _submit,
+                    onPressed: _periodLookupFailed
+                        ? _loadSubmittedPeriods
+                        : _submitting || _submittedPeriods == null || alreadySubmitted ? null : _submit,
                     style: FilledButton.styleFrom(
                       backgroundColor: colors.accentActive,
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1385,7 +1409,15 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
                             ),
                           )
                         : const Icon(Icons.send_rounded, size: 17),
-                    label: Text(_submitting ? 'Submitting...' : 'Submit AR'),
+                    label: Text(
+                      _submitting
+                          ? 'Submitting...'
+                          : _periodLookupFailed ? 'Retry period check'
+                          : _submittedPeriods == null ? 'Checking period...'
+                          : alreadySubmitted
+                              ? 'Already submitted'
+                              : 'Submit AR',
+                    ),
                   ),
                 ),
               ],
