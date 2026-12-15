@@ -261,17 +261,19 @@ class ReportsStore extends ChangeNotifier {
     }
 
     final body = jsonDecode(response.body);
-    final logs = body is List
-        ? body
-        : body is Map && body['logs'] is List
-        ? body['logs'] as List
-        : const [];
+    final payload = body is Map && body.containsKey('data') ? body['data'] : body;
+    final logs = payload is Map ? payload['logs'] : payload;
+    if (logs is! List) throw const FormatException('Unable to read DTR submission history.');
+    final start = DateTime.parse(startDate);
+    final dateLabel = '${_monthName(start.month).substring(0, 3)} ${start.day}, ${start.year}';
     for (final entry in logs.whereType<Map>()) {
       final record = entry['record'];
       if (entry['type'] == 'DTR' &&
           record is Map &&
-          (record['periodStart'] == startDate ||
-              record['period'] == periodLabel)) {
+          (record['periodStart'] != null
+              ? record['periodStart'] == startDate
+              : record['period'] == periodLabel ||
+                  record['period'].toString().split(RegExp(r'\s+[–-]\s+')).first == dateLabel)) {
         return entry;
       }
     }

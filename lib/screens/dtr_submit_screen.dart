@@ -44,6 +44,12 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
   List<AttendanceTransaction> _punches = const [];
   bool _loadingMonths = true;
   bool _loadingEntries = false;
+  bool _checkingSubmission = true;
+  bool _submissionCheckFailed = false;
+  Map? _existingSubmission;
+  int _loadVersion = 0;
+  bool get _alreadySubmitted =>
+      _existingSubmission != null && _existingSubmission!['result'] != 'Rejected';
   bool _submitting = false;
   bool _preparingPreview = false;
   String? _error;
@@ -101,26 +107,48 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
 
   Future<void> _loadEntries() async {
     final range = _periodRange();
+    final version = ++_loadVersion;
     setState(() {
       _loadingEntries = true;
+      _checkingSubmission = true;
+      _submissionCheckFailed = false;
+      _existingSubmission = null;
       _error = null;
       _punches = const [];
     });
+    _checkSubmission(range.label, _dateKey(range.start), version);
     try {
       final punches = await DtrService().fetchTransactions(
         startDate: _dateKey(range.start),
         endDate: _dateKey(range.end),
       );
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         _punches = punches;
         _loadingEntries = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         _error = e.toString().replaceFirst('Exception: ', '');
         _loadingEntries = false;
+      });
+    }
+  }
+
+  Future<void> _checkSubmission(String label, String startDate, int version) async {
+    try {
+      final existing = await ReportsStore().findDtrSubmission(label, startDate);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _existingSubmission = existing;
+        _checkingSubmission = false;
+      });
+    } catch (_) {
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _checkingSubmission = false;
+        _submissionCheckFailed = true;
       });
     }
   }
@@ -132,6 +160,7 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
   }
 
   Future<void> _submit() async {
+    if (_checkingSubmission || _submissionCheckFailed || _alreadySubmitted || _submitting) return;
     final range = _periodRange();
     if (_punches.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -146,21 +175,9 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
     try {
-      final existing = await ReportsStore().findDtrSubmission(
-        range.label,
-        _dateKey(range.start),
-      );
+      final existing = _existingSubmission;
       String? revisionId;
       if (existing != null) {
-        if (!mounted) return;
-        if (existing['result'] != 'Rejected') {
-          messenger.showSnackBar(
-            SnackBar(
-              content: Text('A DTR for ${range.label} was already submitted.'),
-            ),
-          );
-          return;
-        }
         final revise = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
@@ -307,7 +324,7 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                 ? null
                 : _loadEntries,
             icon: Icon(Icons.refresh_rounded, color: colors.accentActive),
-            tooltip: 'Reload biometric logs',
+            tooltip: 'Reload attendance and submission status',
           ),
         ],
       ),
@@ -627,7 +644,8 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                 Expanded(
                   child: FilledButton.icon(
                     onPressed:
-                        (_submitting ||
+                        _submissionCheckFailed ? _loadEntries :
+                        (_checkingSubmission || _alreadySubmitted || _submitting ||
                             _preparingPreview ||
                             _loadingEntries ||
                             transactionCount == 0)
@@ -647,7 +665,11 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
                             ),
                           )
                         : const Icon(Icons.send_rounded, size: 17),
-                    label: Text(_submitting ? 'Submitting...' : 'Submit DTR'),
+                    label: Text(_submitting ? 'Submitting...' :
+                        _checkingSubmission ? 'Checking period...' :
+                        _submissionCheckFailed ? 'Retry period check' :
+                        _alreadySubmitted ? 'Already submitted' :
+                        _existingSubmission != null ? 'Resubmit DTR' : 'Submit DTR'),
                   ),
                 ),
               ],
