@@ -6,6 +6,7 @@ import '../theme/app_colors.dart';
 import '../theme/theme_scope.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_badge.dart';
+import 'faculty_load_screen.dart';
 import 'settings_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -195,6 +196,18 @@ class ProfileScreen extends StatelessWidget {
           //     ('Employment status', '—'),
           //   ]),
           // ),
+          SectionCard(
+            title: 'Teaching',
+            child: _navRow(
+              colors,
+              icon: Icons.menu_book_rounded,
+              title: 'Faculty Load & Allocations',
+              subtitle: 'View schedule and import DOCX load',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const FacultyLoadScreen()),
+              ),
+            ),
+          ),
           SectionCard(
             title: 'Preferences',
             child: _navRow(
