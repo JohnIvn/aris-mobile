@@ -1029,7 +1029,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
               sliver: SliverList(
                 delegate: SliverChildBuilderDelegate(
-                  (context, i) => _historyCard(context, colors, filtered[i]),
+                  (context, i) => _historyCard(
+                    context,
+                    colors,
+                    filtered[i],
+                  ),
                   childCount: filtered.length,
                 ),
               ),
@@ -1052,9 +1056,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     final isDtr = item.type == 'DTR';
     final pillColor = isDtr ? colors.accentActive : colors.info;
+    final metaParts = [
+      if (item.stage.trim().isNotEmpty) item.stage.trim(),
+      if (item.submitted.trim().isNotEmpty) item.submitted.trim(),
+    ];
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: GestureDetector(
         onTap: () {
           Navigator.of(context).push(
@@ -1065,78 +1073,280 @@ class _ReportsScreenState extends State<ReportsScreen> {
         },
         child: SectionCard(
           child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: pillColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    item.type,
-                    style: TextStyle(
-                      color: pillColor,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: pillColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      item.type,
+                      style: TextStyle(
+                        color: pillColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    item.period,
-                    style: TextStyle(
-                      color: colors.text,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.period,
+                      style: TextStyle(
+                        color: colors.text,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                const SizedBox(width: 8),
-                StatusBadge(label: item.status, kind: kind),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              item.reference,
-              style: TextStyle(
-                color: colors.textSecondary,
-                fontSize: 12,
-                fontFamily: 'monospace',
+                  const SizedBox(width: 8),
+                  StatusBadge(label: item.status, kind: kind),
+                ],
               ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Stage: ${item.stage}',
-                  style: TextStyle(
-                    color: colors.info,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  item.submitted,
-                  style: TextStyle(
-                    color: colors.textSecondary,
-                    fontSize: 11.5,
-                  ),
+              if (metaParts.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        metaParts.join(' · '),
+                        style: TextStyle(
+                          color: colors.textSecondary,
+                          fontSize: 12,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: colors.textSecondary,
+                    ),
+                  ],
                 ),
               ],
-            ),
-          ],
-        ),
+              const SizedBox(height: 12),
+              _historyLineFlow(colors, item),
+              if (item.isRejected &&
+                  item.remark.isNotEmpty &&
+                  item.remark != '—') ...[
+                const SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.error_outline,
+                      size: 14,
+                      color: colors.error,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        item.remark,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.error,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _historyLineFlow(AppColors colors, HistoryRecord item) {
+    // state: 0 = pending, 1 = current, 2 = done, 3 = rejected
+    final steps = <({String label, int state})>[
+      (label: 'Device', state: 2),
+    ];
+
+    if (item.stages.isNotEmpty) {
+      var curIdx = item.currentStageIndex;
+      if (curIdx < 0 || curIdx >= item.stages.length) {
+        final stageLower = item.stage.toLowerCase();
+        final matched = item.stages.indexWhere(
+          (s) =>
+              s.stageKey?.toLowerCase() == stageLower ||
+              s.label.toLowerCase() == stageLower ||
+              s.roleName?.toLowerCase() == stageLower,
+        );
+        curIdx = matched >= 0 ? matched : 0;
+      }
+
+      for (var i = 0; i < item.stages.length; i++) {
+        final stg = item.stages[i];
+        final int state;
+        if (item.isApproved || i < curIdx) {
+          state = 2;
+        } else if (i == curIdx) {
+          state = item.isRejected ? 3 : 1;
+        } else {
+          state = 0;
+        }
+        steps.add((label: stg.label, state: state));
+      }
+    } else {
+      final stage = item.stage.toLowerCase();
+      final rank = item.isApproved
+          ? 5
+          : (stage.contains('account') || stage.contains('payroll'))
+          ? 4
+          : (stage.contains('hr') || stage.contains('human'))
+          ? 3
+          : (stage.contains('sec') ||
+                stage.contains('dept') ||
+                stage.contains('department'))
+          ? 2
+          : 1;
+
+      int stateFor(int r) {
+        if (r < rank) return 2;
+        if (r == rank) {
+          return item.isApproved
+              ? 2
+              : item.isRejected
+              ? 3
+              : 1;
+        }
+        return 0;
+      }
+
+      steps.addAll([
+        (label: 'Checker', state: stateFor(1)),
+        (label: 'Secretary', state: stateFor(2)),
+        (label: 'HR', state: stateFor(3)),
+        (label: 'Accounting', state: stateFor(4)),
+      ]);
+    }
+
+    Color lineColor(int nextState) {
+      if (nextState == 2 || nextState == 1) return colors.success;
+      if (nextState == 3) return colors.error;
+      return colors.border.withValues(alpha: 0.55);
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: List.generate(steps.length, (i) {
+        final step = steps[i];
+        final isFirst = i == 0;
+        final isLast = i == steps.length - 1;
+
+        final Color dotColor;
+        final IconData? icon;
+        switch (step.state) {
+          case 2:
+            dotColor = colors.success;
+            icon = Icons.check_rounded;
+          case 3:
+            dotColor = colors.error;
+            icon = Icons.close_rounded;
+          case 1:
+            dotColor = colors.warning;
+            icon = null;
+          default:
+            dotColor = colors.border;
+            icon = null;
+        }
+
+        final labelColor = step.state == 0
+            ? colors.textSecondary
+            : step.state == 3
+            ? colors.error
+            : colors.text;
+
+        return Expanded(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      height: 2,
+                      color: isFirst
+                          ? Colors.transparent
+                          : lineColor(step.state),
+                    ),
+                  ),
+                  Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: step.state == 0
+                          ? colors.canvas
+                          : step.state == 1
+                          ? dotColor.withValues(alpha: 0.18)
+                          : dotColor,
+                      border: Border.all(
+                        color: step.state == 0
+                            ? colors.border
+                            : dotColor,
+                        width: step.state == 1 ? 2 : 1.5,
+                      ),
+                    ),
+                    child: icon != null
+                        ? Icon(icon, size: 10, color: Colors.white)
+                        : step.state == 1
+                        ? Center(
+                            child: Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: dotColor,
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
+                  Expanded(
+                    child: Container(
+                      height: 2,
+                      color: isLast
+                          ? Colors.transparent
+                          : lineColor(steps[i + 1].state),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Text(
+                  step.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: labelColor,
+                    fontSize: 10,
+                    fontWeight: step.state == 1 || step.state == 3
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
     );
   }
 }

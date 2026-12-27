@@ -38,13 +38,22 @@ class HistoryTable {
 class HistoryStage {
   final String? stageKey;
   final String label;
+  final String? roleName;
+  final bool isFinal;
 
-  const HistoryStage({this.stageKey, required this.label});
+  const HistoryStage({
+    this.stageKey,
+    required this.label,
+    this.roleName,
+    this.isFinal = false,
+  });
 
   factory HistoryStage.fromJson(Map<String, dynamic> json) {
     return HistoryStage(
       stageKey: json['stage_key']?.toString(),
       label: (json['label'] ?? json['role_name'] ?? 'Stage').toString(),
+      roleName: json['role_name']?.toString(),
+      isFinal: json['is_final'] == true || json['isFinal'] == true,
     );
   }
 }

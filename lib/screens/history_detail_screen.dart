@@ -8,6 +8,7 @@ import '../widgets/ar_document_preview.dart';
 import '../widgets/dtr_document_preview.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_badge.dart';
+import '../widgets/submission_flow_graph.dart';
 
 class HistoryDetailScreen extends StatelessWidget {
   final HistoryRecord record;
@@ -38,14 +39,6 @@ class HistoryDetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = ThemeScope.colorsOf(context);
-    final stages = record.stages.isNotEmpty
-        ? record.stages
-        : const [
-            HistoryStage(label: 'Checker'),
-            HistoryStage(label: 'Secretary'),
-            HistoryStage(label: 'HR'),
-            HistoryStage(label: 'Accounting'),
-          ];
 
     return Scaffold(
       backgroundColor: colors.canvas,
@@ -101,61 +94,7 @@ class HistoryDetailScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: List.generate(stages.length, (idx) {
-                    final stg = stages[idx];
-                    final isDone =
-                        record.isApproved || idx < record.currentStageIndex;
-                    final isStageRejected =
-                        record.isRejected && idx == record.currentStageIndex;
-                    final isCurrent =
-                        !isDone &&
-                        !isStageRejected &&
-                        idx == record.currentStageIndex;
-
-                    final Color bg;
-                    final Color fg;
-                    if (isStageRejected) {
-                      bg = colors.error.withValues(alpha: 0.12);
-                      fg = colors.error;
-                    } else if (isDone) {
-                      bg = colors.success.withValues(alpha: 0.12);
-                      fg = colors.success;
-                    } else if (isCurrent) {
-                      bg = colors.warning.withValues(alpha: 0.14);
-                      fg = colors.warning;
-                    } else {
-                      bg = colors.surface;
-                      fg = colors.textSecondary;
-                    }
-
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: bg,
-                        borderRadius: BorderRadius.circular(8),
-                        border: isCurrent
-                            ? Border.all(
-                                color: colors.warning.withValues(alpha: 0.5),
-                              )
-                            : null,
-                      ),
-                      child: Text(
-                        stg.label,
-                        style: TextStyle(
-                          color: fg,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    );
-                  }),
-                ),
+                SubmissionFlowGraph(record: record),
               ],
             ),
           ),
