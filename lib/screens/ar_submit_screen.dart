@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../models/history_record.dart';
 import '../models/meet_item.dart';
 import '../services/auth_scope.dart';
+import '../services/faculty_load_service.dart';
 import '../services/meet_service.dart';
 import '../stores/report_stores.dart';
 import '../theme/app_colors.dart';
@@ -59,6 +60,7 @@ class _CourseBlockDraft {
   final TextEditingController topicsCtrl;
   final TextEditingController tasksCtrl;
   final List<_ScheduleRowDraft> rows;
+  final bool locked;
 
   _CourseBlockDraft({
     String code = '',
@@ -67,6 +69,7 @@ class _CourseBlockDraft {
     String topics = '',
     String tasks = '',
     List<_ScheduleRowDraft>? rows,
+    this.locked = false,
   }) : codeCtrl = TextEditingController(text: code),
        titleCtrl = TextEditingController(text: title),
        datesHeldCtrl = TextEditingController(text: datesHeld),
@@ -128,11 +131,22 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   bool _initialized = false;
   bool _syncingMeet = false;
   bool _submitting = false;
+  List<LoadRow> _allocations = const [];
   Set<String>? _submittedPeriods;
   bool _periodLookupFailed = false;
 
   String get _selectedPeriodStart =>
       '$_selectedMonth-${_half == _ArHalf.first ? '01' : '16'}';
+
+  Future<void> _loadAllocations() async {
+    try {
+      final svc = FacultyLoadService(auth: AuthScope.of(context));
+      final res = await svc.getMyAllocations();
+      if (mounted) setState(() => _allocations = res.rows);
+    } catch (_) {
+      // Fall back to manual/empty options if allocations fail to load.
+    }
+  }
 
   Future<void> _loadSubmittedPeriods() async {
     if (_periodLookupFailed) setState(() => _periodLookupFailed = false);
@@ -176,6 +190,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     if (!_initialized) {
       _initialized = true;
       _loadSubmittedPeriods();
+      _loadAllocations();
       final user = AuthScope.of(context).user;
       _facultyNameCtrl.text = user?.name ?? '';
       _facultyNumberCtrl.text = user?.employeeId ?? '';
@@ -225,7 +240,9 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   DateTime? _parseMeetDate(MeetItem item) {
     final iso = RegExp(r'(\d{4})-(\d{2})-(\d{2})').firstMatch(item.date);
     if (iso != null) {
-      return DateTime.tryParse('${iso.group(1)}-${iso.group(2)}-${iso.group(3)}');
+      return DateTime.tryParse(
+        '${iso.group(1)}-${iso.group(2)}-${iso.group(3)}',
+      );
     }
     return DateTime.tryParse(item.date);
   }
@@ -261,9 +278,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
       if (sessions.isEmpty) {
         messenger.showSnackBar(
           SnackBar(
-            content: Text(
-              'No Google Meet sessions found for ${info.label}.',
-            ),
+            content: Text('No Google Meet sessions found for ${info.label}.'),
           ),
         );
         return;
@@ -335,36 +350,233 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     }
   }
 
-  void _addEmptyCourse() {
+  String _formatAllocationTimeRange(String raw) {
+    final ranges = FacultyLoadService.toTimes(raw);
+    if (ranges.isEmpty) return raw.trim();
+    String fmt(String hhmm) {
+      final norm = FacultyLoadService.to24HourTime(hhmm);
+      final parts = norm.split(':');
+      final h = int.tryParse(parts[0]) ?? 8;
+      final m = parts.length > 1 ? parts[1] : '00';
+      final suffix = h >= 12 ? 'PM' : 'AM';
+      final h12 = h % 12 == 0 ? 12 : h % 12;
+      return '${h12.toString().padLeft(2, '0')}:$m $suffix';
+    }
+
+    return ranges
+        .map((r) {
+          final norm = FacultyLoadService.normalize24Range(r);
+          final parts = norm.split('-');
+          if (parts.length != 2) return r;
+          return '${fmt(parts[0])}–${fmt(parts[1])}';
+        })
+        .join(' | ');
+  }
+
+  String _formatAllocationDays(String raw) {
+    const map = {
+      'M': 'MON',
+      'MON': 'MON',
+      'T': 'TUE',
+      'TUE': 'TUE',
+      'W': 'WED',
+      'WED': 'WED',
+      'TH': 'THU',
+      'THU': 'THU',
+      'F': 'FRI',
+      'FRI': 'FRI',
+      'S': 'SAT',
+      'SAT': 'SAT',
+      'SU': 'SUN',
+      'SUN': 'SUN',
+    };
+    return FacultyLoadService.toDays(raw).map((d) => map[d] ?? d).join(' | ');
+  }
+
+  Future<void> _addCourseFromAllocations() async {
+    if (_allocations.isEmpty) {
+      _addEmptyCourse();
+      return;
+    }
+
+    final grouped = <String, List<LoadRow>>{};
+    for (final row in _allocations) {
+      final code = row.subjectCode.trim().toUpperCase();
+      if (code.isEmpty) continue;
+      grouped.putIfAbsent(code, () => []).add(row);
+    }
+
+    final colors = ThemeScope.colorsOf(context);
+    final selectedCode = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: colors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        final entries = grouped.entries.toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Add Allocated Course',
+                  style: TextStyle(
+                    color: colors.text,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Choose from your assigned courses.',
+                  style: TextStyle(color: colors.textSecondary, fontSize: 12.5),
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: entries.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      final code = entries[i].key;
+                      final list = entries[i].value;
+                      final first = list.first;
+                      final sections = list
+                          .map((r) => '${r.program} ${r.yearSection}'.trim())
+                          .join(', ');
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => Navigator.of(ctx).pop(code),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: colors.bgSecondary,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: colors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '$code · ${first.units} units',
+                                      style: TextStyle(
+                                        color: colors.accentActive,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      first.description,
+                                      style: TextStyle(
+                                        color: colors.text,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      sections,
+                                      style: TextStyle(
+                                        color: colors.textSecondary,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                Icons.add_circle_outline_rounded,
+                                color: colors.accentActive,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(ctx).pop('__BLANK__'),
+                  child: const Text('Add Blank Course'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (!mounted || selectedCode == null) return;
+    if (selectedCode == '__BLANK__') {
+      _addEmptyCourse();
+      return;
+    }
+
+    final list = grouped[selectedCode] ?? const [];
+    if (list.isEmpty) return;
+    final first = list.first;
+    final defaultCampus = _collegeCtrl.text.trim().isNotEmpty
+        ? 'CONGRESS'
+        : 'CONGRESS';
     setState(() {
       _courses.add(
         _CourseBlockDraft(
+          code: first.subjectCode,
+          title: first.description,
+          topics: '${first.subjectCode} LECTURE & DISCUSSION',
+          tasks: 'Lecture and Discussion, Activity',
+          locked: true,
           rows: [
-            _ScheduleRowDraft(
-              code: '',
-              section: 'BSIT',
-              units: '3',
-              days: 'MON',
-              time: '08:00 AM–11:00 AM',
-              campus: 'CONGRESS',
-            ),
+            for (final a in list)
+              _ScheduleRowDraft(
+                code: a.subjectCode,
+                section: '${a.program} ${a.yearSection}'.trim(),
+                units: a.units,
+                days: _formatAllocationDays(a.days),
+                time: _formatAllocationTimeRange(a.times),
+                campus: defaultCampus,
+              ),
           ],
         ),
       );
     });
   }
 
-  Future<void> _editScheduleRow(
-    _CourseBlockDraft course,
-    int rowIndex,
-  ) async {
+  void _addEmptyCourse() {
+    setState(() {
+      _courses.add(_CourseBlockDraft());
+    });
+  }
+
+  Future<void> _editScheduleRow(_CourseBlockDraft course, int rowIndex) async {
     final row = course.rows[rowIndex];
-    final codeCtrl = TextEditingController(text: row.code);
-    final sectionCtrl = TextEditingController(text: row.section);
     final unitsCtrl = TextEditingController(text: row.units);
     final daysCtrl = TextEditingController(text: row.days);
     final timeCtrl = TextEditingController(text: row.time);
-    final campusCtrl = TextEditingController(text: row.campus);
+
+    var selectedCode = row.code.trim().toUpperCase();
+    final secMatch = RegExp(
+      r'^([A-Z0-9-]+)\s+([1-4])\s*-\s*([A-Z])$',
+      caseSensitive: false,
+    ).firstMatch(row.section.trim());
+    var selectedProgram = secMatch?.group(1)?.toUpperCase() ?? '';
+    var selectedYear = secMatch?.group(2) ?? '';
+    var selectedSection = secMatch?.group(3)?.toUpperCase() ?? '';
+    const campusChoices = ['CONGRESS', 'SOUTH', 'CAMARIN', 'BAGONG SILANG'];
+    var selectedCampus = campusChoices.contains(row.campus.trim().toUpperCase())
+        ? row.campus.trim().toUpperCase()
+        : campusChoices.first;
 
     final colors = ThemeScope.colorsOf(context);
     final saved = await showModalBottomSheet<bool>(
@@ -375,100 +587,327 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            16,
-            20,
-            MediaQuery.of(ctx).viewInsets.bottom + 20,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Edit Schedule Row',
-                  style: TextStyle(
-                    color: colors.text,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final courseAllocations = _allocations.where((a) {
+              if (selectedCode.isEmpty) return true;
+              return a.subjectCode.trim().toUpperCase() == selectedCode;
+            }).toList();
+            final effectiveAllocations = courseAllocations.isNotEmpty
+                ? courseAllocations
+                : _allocations;
+
+            final codeOptions = {
+              for (final a in _allocations) a.subjectCode.trim().toUpperCase(),
+              if (selectedCode.isNotEmpty) selectedCode,
+            }.where((e) => e.isNotEmpty).toList()..sort();
+
+            final programOptions = {
+              for (final a in effectiveAllocations)
+                a.program.trim().toUpperCase(),
+              if (selectedProgram.isNotEmpty) selectedProgram,
+            }.where((e) => e.isNotEmpty).toList()..sort();
+            if (programOptions.isEmpty) programOptions.add('BSIT');
+
+            final yearOptions = {
+              for (final a in effectiveAllocations)
+                if (selectedProgram.isEmpty ||
+                    a.program.trim().toUpperCase() == selectedProgram)
+                  FacultyLoadService.parseYearSection(a.yearSection)?.year
+                      .toString(),
+            }.whereType<String>().toList()..sort();
+            if (yearOptions.isEmpty) yearOptions.addAll(['1', '2', '3', '4']);
+            if (selectedYear.isNotEmpty &&
+                !yearOptions.contains(selectedYear)) {
+              yearOptions.insert(0, selectedYear);
+            }
+
+            final sectionOptions = {
+              for (final a in effectiveAllocations)
+                if ((selectedProgram.isEmpty ||
+                        a.program.trim().toUpperCase() == selectedProgram) &&
+                    (selectedYear.isEmpty ||
+                        FacultyLoadService.parseYearSection(a.yearSection)?.year
+                                .toString() ==
+                            selectedYear))
+                  FacultyLoadService.parseYearSection(a.yearSection)?.section,
+            }.whereType<String>().toList()..sort();
+            if (sectionOptions.isEmpty) {
+              sectionOptions.addAll(['A', 'B', 'C', 'D']);
+            }
+            if (selectedSection.isNotEmpty &&
+                !sectionOptions.contains(selectedSection)) {
+              sectionOptions.insert(0, selectedSection);
+            }
+
+            void applyMatchedAllocation(String prog, String yr, String sec) {
+              final match = effectiveAllocations.where((a) {
+                final ys = FacultyLoadService.parseYearSection(a.yearSection);
+                return a.program.trim().toUpperCase() == prog &&
+                    ys?.year.toString() == yr &&
+                    ys?.section == sec;
+              }).firstOrNull;
+              if (match != null) {
+                unitsCtrl.text = match.units;
+                daysCtrl.text = _formatAllocationDays(match.days);
+                timeCtrl.text = _formatAllocationTimeRange(match.times);
+              }
+            }
+
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                16,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: _field(colors, codeCtrl, 'Course Code'),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _field(
-                        colors,
-                        unitsCtrl,
-                        'Units',
-                        keyboardType: TextInputType.number,
+                    Text(
+                      'Edit Schedule Row',
+                      style: TextStyle(
+                        color: colors.text,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
                       ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: codeOptions.contains(selectedCode)
+                                ? selectedCode
+                                : (codeOptions.isNotEmpty
+                                      ? codeOptions.first
+                                      : null),
+                            isExpanded: true,
+                            decoration: _inputDecoration(colors, 'Course Code'),
+                            items: codeOptions
+                                .map(
+                                  (c) => DropdownMenuItem(
+                                    value: c,
+                                    child: Text(c),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v == null) return;
+                              setModalState(() {
+                                selectedCode = v;
+                                final firstMatch = _allocations
+                                    .where(
+                                      (a) =>
+                                          a.subjectCode.trim().toUpperCase() ==
+                                          v,
+                                    )
+                                    .firstOrNull;
+                                if (firstMatch != null) {
+                                  selectedProgram = firstMatch.program
+                                      .trim()
+                                      .toUpperCase();
+                                  final ys =
+                                      FacultyLoadService.parseYearSection(
+                                        firstMatch.yearSection,
+                                      );
+                                  selectedYear = ys?.year.toString() ?? '';
+                                  selectedSection = ys?.section ?? '';
+                                  unitsCtrl.text = firstMatch.units;
+                                  daysCtrl.text = _formatAllocationDays(
+                                    firstMatch.days,
+                                  );
+                                  timeCtrl.text = _formatAllocationTimeRange(
+                                    firstMatch.times,
+                                  );
+                                }
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _field(
+                            colors,
+                            unitsCtrl,
+                            'Units',
+                            keyboardType: TextInputType.number,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: DropdownButtonFormField<String>(
+                            initialValue:
+                                programOptions.contains(selectedProgram)
+                                ? selectedProgram
+                                : programOptions.first,
+                            isExpanded: true,
+                            decoration: _inputDecoration(colors, 'Program'),
+                            items: programOptions
+                                .map(
+                                  (p) => DropdownMenuItem(
+                                    value: p,
+                                    child: Text(p),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v == null) return;
+                              setModalState(() {
+                                selectedProgram = v;
+                                applyMatchedAllocation(
+                                  selectedProgram,
+                                  selectedYear,
+                                  selectedSection,
+                                );
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: yearOptions.contains(selectedYear)
+                                ? selectedYear
+                                : yearOptions.first,
+                            isExpanded: true,
+                            decoration: _inputDecoration(colors, 'Year'),
+                            items: yearOptions
+                                .map(
+                                  (y) => DropdownMenuItem(
+                                    value: y,
+                                    child: Text(y),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v == null) return;
+                              setModalState(() {
+                                selectedYear = v;
+                                applyMatchedAllocation(
+                                  selectedProgram,
+                                  selectedYear,
+                                  selectedSection,
+                                );
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue:
+                                sectionOptions.contains(selectedSection)
+                                ? selectedSection
+                                : sectionOptions.first,
+                            isExpanded: true,
+                            decoration: _inputDecoration(colors, 'Sec'),
+                            items: sectionOptions
+                                .map(
+                                  (s) => DropdownMenuItem(
+                                    value: s,
+                                    child: Text(s),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v == null) return;
+                              setModalState(() {
+                                selectedSection = v;
+                                applyMatchedAllocation(
+                                  selectedProgram,
+                                  selectedYear,
+                                  selectedSection,
+                                );
+                              });
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _field(
+                            colors,
+                            daysCtrl,
+                            'Days',
+                            hint: 'MON, THU',
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: selectedCampus,
+                            isExpanded: true,
+                            decoration: _inputDecoration(colors, 'Campus'),
+                            items: campusChoices
+                                .map(
+                                  (c) => DropdownMenuItem(
+                                    value: c,
+                                    child: Text(c),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                setModalState(() => selectedCampus = v);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _field(colors, timeCtrl, 'Time', hint: '08:00 AM–11:00 AM'),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: colors.accentActive,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text('Save Row'),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                _field(colors, sectionCtrl, 'Program, Year & Section'),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _field(
-                        colors,
-                        daysCtrl,
-                        'Days',
-                        hint: 'MON, THU',
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(child: _field(colors, campusCtrl, 'Campus')),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _field(
-                  colors,
-                  timeCtrl,
-                  'Time',
-                  hint: '08:00 AM–11:00 AM',
-                ),
-                const SizedBox(height: 16),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: colors.accentActive,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('Save Row'),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
 
     if (saved == true && mounted) {
+      final finalProg = selectedProgram.isNotEmpty ? selectedProgram : 'BSIT';
+      final finalYrSec = (selectedYear.isNotEmpty && selectedSection.isNotEmpty)
+          ? '$selectedYear-$selectedSection'
+          : '';
       setState(() {
-        row.code = codeCtrl.text.trim();
-        row.section = sectionCtrl.text.trim();
+        row.code = selectedCode;
+        row.section = [
+          finalProg,
+          finalYrSec,
+        ].where((s) => s.isNotEmpty).join(' ');
         row.units = unitsCtrl.text.trim();
         row.days = daysCtrl.text.trim();
         row.time = timeCtrl.text.trim();
-        row.campus = campusCtrl.text.trim();
+        row.campus = selectedCampus;
       });
     }
 
-    codeCtrl.dispose();
-    sectionCtrl.dispose();
     unitsCtrl.dispose();
     daysCtrl.dispose();
     timeCtrl.dispose();
-    campusCtrl.dispose();
   }
 
   HistoryRecord _buildPreviewRecord() {
@@ -566,7 +1005,10 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   }
 
   Future<void> _submit() async {
-    if (_submitting || _submittedPeriods?.contains(_selectedPeriodStart) != false) return;
+    if (_submitting ||
+        _submittedPeriods?.contains(_selectedPeriodStart) != false) {
+      return;
+    }
     final messenger = ScaffoldMessenger.of(context);
     if (_facultyNameCtrl.text.trim().isEmpty) {
       messenger.showSnackBar(
@@ -981,7 +1423,10 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
                 children: [
                   Text(
                     'Complete your Accomplishment Report details, sync Google Meet sessions, or add courses manually.',
-                    style: TextStyle(color: colors.textSecondary, fontSize: 12.5),
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      fontSize: 12.5,
+                    ),
                   ),
                   const SizedBox(height: 14),
                   SectionCard(
@@ -994,196 +1439,198 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
                           initialValue: _selectedMonth,
                           isExpanded: true,
                           decoration: _inputDecoration(colors, 'Month'),
-                        dropdownColor: colors.surface,
-                        items: _monthOptions
-                            .map(
-                              (m) => DropdownMenuItem(
-                                value: m,
-                                child: Text(_formatMonthOption(m)),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: _submitting
-                            ? null
-                            : (val) {
-                                if (val != null) {
-                                  setState(() => _selectedMonth = val);
-                                }
-                              },
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _halfButton(
-                              colors,
-                              label: 'Period I (1–15)',
-                              selected: _half == _ArHalf.first,
-                              onTap: () =>
-                                  setState(() => _half = _ArHalf.first),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _halfButton(
-                              colors,
-                              label: 'Period II (16–end)',
-                              selected: _half == _ArHalf.second,
-                              onTap: () =>
-                                  setState(() => _half = _ArHalf.second),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Coverage: ${info.rangeText}',
-                        style: TextStyle(
-                          color: colors.textSecondary,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SectionCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _sectionTitle(colors, '02 · Faculty Information'),
-                      const SizedBox(height: 10),
-                      _field(colors, _facultyNameCtrl, 'Faculty Name'),
-                      const SizedBox(height: 10),
-                      _field(colors, _facultyNumberCtrl, 'Faculty / Employee #'),
-                      const SizedBox(height: 10),
-                      _field(colors, _collegeCtrl, 'College / Department'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SectionCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _sectionTitle(
-                        colors,
-                        '03 · Teaching Load (${_courses.length})',
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Sync completed Google Meet sessions for this period or add courses manually.',
-                        style: TextStyle(
-                          color: colors.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: (_syncingMeet || _submitting)
-                                  ? null
-                                  : _syncFromMeet,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: colors.accentActive,
-                                side: BorderSide(color: colors.accentActive),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 10,
+                          dropdownColor: colors.surface,
+                          items: _monthOptions
+                              .map(
+                                (m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(_formatMonthOption(m)),
                                 ),
-                              ),
-                              icon: _syncingMeet
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.sync_rounded, size: 17),
-                              label: Text(
-                                _syncingMeet ? 'Syncing...' : 'Sync Meet',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: _submitting ? null : _addEmptyCourse,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: colors.text,
-                                side: BorderSide(color: colors.border),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 10,
-                                ),
-                              ),
-                              icon: const Icon(Icons.add_rounded, size: 17),
-                              label: const Text(
-                                'Add Course',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                              )
+                              .toList(),
+                          onChanged: _submitting
+                              ? null
+                              : (val) {
+                                  if (val != null) {
+                                    setState(() => _selectedMonth = val);
+                                  }
+                                },
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _halfButton(
+                                colors,
+                                label: 'Period I (1–15)',
+                                selected: _half == _ArHalf.first,
+                                onTap: () =>
+                                    setState(() => _half = _ArHalf.first),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      if (_courses.isEmpty) ...[
-                        const SizedBox(height: 16),
-                        Center(
-                          child: Text(
-                            'No courses added yet.',
-                            style: TextStyle(
-                              color: colors.textSecondary,
-                              fontSize: 12.5,
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _halfButton(
+                                colors,
+                                label: 'Period II (16–end)',
+                                selected: _half == _ArHalf.second,
+                                onTap: () =>
+                                    setState(() => _half = _ArHalf.second),
+                              ),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Coverage: ${info.rangeText}',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 11.5,
                           ),
                         ),
-                      ] else
-                        for (var i = 0; i < _courses.length; i++)
-                          _courseCard(colors, _courses[i], i),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                _supportingAttachmentCard(colors),
-                const SizedBox(height: 12),
-                SectionCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _sectionTitle(colors, '05 · Remarks & Notes'),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: _notesCtrl,
-                        maxLines: 3,
-                        decoration: _inputDecoration(
+                  const SizedBox(height: 12),
+                  SectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _sectionTitle(colors, '02 · Faculty Information'),
+                        const SizedBox(height: 10),
+                        _field(colors, _facultyNameCtrl, 'Faculty Name'),
+                        const SizedBox(height: 10),
+                        _field(
                           colors,
-                          'Optional memo for checker / HR',
+                          _facultyNumberCtrl,
+                          'Faculty / Employee #',
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 10),
+                        _field(colors, _collegeCtrl, 'College / Department'),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  SectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _sectionTitle(
+                          colors,
+                          '03 · Teaching Load (${_courses.length})',
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Sync completed Google Meet sessions for this period or add courses manually.',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: (_syncingMeet || _submitting)
+                                    ? null
+                                    : _syncFromMeet,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: colors.accentActive,
+                                  side: BorderSide(color: colors.accentActive),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                icon: _syncingMeet
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.sync_rounded, size: 17),
+                                label: Text(
+                                  _syncingMeet ? 'Syncing...' : 'Sync Meet',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _submitting
+                                    ? null
+                                    : _addCourseFromAllocations,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: colors.text,
+                                  side: BorderSide(color: colors.border),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.add_rounded, size: 17),
+                                label: const Text(
+                                  'Add Course',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_courses.isEmpty) ...[
+                          const SizedBox(height: 16),
+                          Center(
+                            child: Text(
+                              'No courses added yet.',
+                              style: TextStyle(
+                                color: colors.textSecondary,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ] else
+                          for (var i = 0; i < _courses.length; i++)
+                            _courseCard(colors, _courses[i], i),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _supportingAttachmentCard(colors),
+                  const SizedBox(height: 12),
+                  SectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _sectionTitle(colors, '05 · Remarks & Notes'),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _notesCtrl,
+                          maxLines: 3,
+                          decoration: _inputDecoration(
+                            colors,
+                            'Optional memo for checker / HR',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          _bottomBar(colors, info.label),
-        ],
-      ),
+            _bottomBar(colors, info.label),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _courseCard(
-    AppColors colors,
-    _CourseBlockDraft course,
-    int index,
-  ) {
+  Widget _courseCard(AppColors colors, _CourseBlockDraft course, int index) {
     return Container(
       margin: const EdgeInsets.only(top: 14),
       padding: const EdgeInsets.all(12),
@@ -1223,26 +1670,113 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
               ),
             ],
           ),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: _field(colors, course.codeCtrl, 'Code'),
+          if (course.locked)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: colors.border),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 3,
-                child: _field(colors, course.titleCtrl, 'Course Title'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      course.codeCtrl.text.trim(),
+                      style: TextStyle(
+                        color: colors.accentActive,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    course.titleCtrl.text.trim(),
+                    style: TextStyle(
+                      color: colors.text,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            )
+          else ...[
+            if (_allocations.isNotEmpty) ...[
+              Builder(
+                builder: (context) {
+                  final profCodes = {
+                    for (final a in _allocations)
+                      a.subjectCode.trim().toUpperCase(),
+                  }.where((c) => c.isNotEmpty).toList()
+                    ..sort();
+                  final curCode = course.codeCtrl.text.trim().toUpperCase();
+                  return DropdownButtonFormField<String>(
+                    initialValue: profCodes.contains(curCode) ? curCode : '',
+                    isExpanded: true,
+                    decoration: _inputDecoration(colors, 'Code'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('Select course code'),
+                      ),
+                      for (final c in profCodes)
+                        DropdownMenuItem(value: c, child: Text(c)),
+                    ],
+                    onChanged: (v) {
+                      if (v == null) return;
+                      setState(() {
+                        course.codeCtrl.text = v;
+                        final matching = _allocations
+                            .where(
+                              (a) =>
+                                  a.subjectCode.trim().toUpperCase() == v,
+                            )
+                            .toList();
+                        if (matching.isNotEmpty) {
+                          course.titleCtrl.text = matching.first.description;
+                          course.rows
+                            ..clear()
+                            ..addAll([
+                              for (final a in matching)
+                                _ScheduleRowDraft(
+                                  code: a.subjectCode,
+                                  section: '${a.program} ${a.yearSection}'.trim(),
+                                  units: a.units,
+                                  days: _formatAllocationDays(a.days),
+                                  time: _formatAllocationTimeRange(a.times),
+                                  campus: 'CONGRESS',
+                                ),
+                            ]);
+                        }
+                      });
+                    },
+                  );
+                },
+              ),
+            ] else
+              _field(colors, course.codeCtrl, 'Code'),
+            const SizedBox(height: 8),
+            TextField(
+              controller: course.titleCtrl,
+              minLines: 1,
+              maxLines: 3,
+              decoration: _inputDecoration(colors, 'Course Title'),
+            ),
+          ],
           const SizedBox(height: 8),
-          _field(
-            colors,
-            course.datesHeldCtrl,
-            'Dates Held',
-            hint: 'Dec 4, 2026',
-          ),
+          _datesHeldPicker(colors, course),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -1308,49 +1842,136 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     int rowIndex,
   ) {
     final row = course.rows[rowIndex];
-    final summary = [
-      if (row.code.isNotEmpty) row.code,
-      if (row.section.isNotEmpty) row.section,
-      if (row.units.isNotEmpty) '${row.units}u',
-      if (row.days.isNotEmpty) row.days,
-      if (row.time.isNotEmpty) row.time,
-      if (row.campus.isNotEmpty) row.campus,
-    ].join(' · ');
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colors.border.withValues(alpha: 0.7)),
-      ),
-      child: ListTile(
-        dense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-        title: Text(
-          summary.isEmpty ? 'Tap to fill schedule row' : summary,
-          style: TextStyle(color: colors.text, fontSize: 12),
+    Widget detailCell(String label, String value) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label.toUpperCase(),
+            style: TextStyle(
+              color: colors.textSecondary,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value.isEmpty ? '—' : value,
+            style: TextStyle(
+              color: colors.text,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: _submitting ? null : () => _editScheduleRow(course, rowIndex),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 12),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: colors.border.withValues(alpha: 0.85)),
         ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.edit_outlined, size: 16, color: colors.accentActive),
-            const SizedBox(width: 8),
-            GestureDetector(
-              onTap: _submitting
-                  ? null
-                  : () => setState(() => course.rows.removeAt(rowIndex)),
-              child: Icon(Icons.close_rounded, size: 17, color: colors.error),
+            Row(
+              children: [
+                if (row.code.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      row.code,
+                      style: TextStyle(
+                        color: colors.accentActive,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  )
+                else
+                  Text(
+                    'Schedule Row ${rowIndex + 1}',
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Edit row',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _submitting
+                      ? null
+                      : () => _editScheduleRow(course, rowIndex),
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: 17,
+                    color: colors.accentActive,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove row',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _submitting
+                      ? null
+                      : () => setState(() => course.rows.removeAt(rowIndex)),
+                  icon: Icon(
+                    Icons.delete_outline_rounded,
+                    size: 17,
+                    color: colors.error,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: detailCell('Program / Sec', row.section),
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: detailCell('Units', row.units)),
+                const SizedBox(width: 10),
+                Expanded(flex: 2, child: detailCell('Campus', row.campus)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: detailCell('Days', row.days)),
+                const SizedBox(width: 10),
+                Expanded(flex: 2, child: detailCell('Time', row.time)),
+              ],
             ),
           ],
         ),
-        onTap: _submitting ? null : () => _editScheduleRow(course, rowIndex),
       ),
     );
   }
 
   Widget _bottomBar(AppColors colors, String periodLabel) {
-    final alreadySubmitted = _submittedPeriods?.contains(_selectedPeriodStart) == true;
+    final alreadySubmitted =
+        _submittedPeriods?.contains(_selectedPeriodStart) == true;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
       decoration: BoxDecoration(
@@ -1394,7 +2015,11 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
                   child: FilledButton.icon(
                     onPressed: _periodLookupFailed
                         ? _loadSubmittedPeriods
-                        : _submitting || _submittedPeriods == null || alreadySubmitted ? null : _submit,
+                        : _submitting ||
+                              _submittedPeriods == null ||
+                              alreadySubmitted
+                        ? null
+                        : _submit,
                     style: FilledButton.styleFrom(
                       backgroundColor: colors.accentActive,
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1412,11 +2037,13 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
                     label: Text(
                       _submitting
                           ? 'Submitting...'
-                          : _periodLookupFailed ? 'Retry period check'
-                          : _submittedPeriods == null ? 'Checking period...'
+                          : _periodLookupFailed
+                          ? 'Retry period check'
+                          : _submittedPeriods == null
+                          ? 'Checking period...'
                           : alreadySubmitted
-                              ? 'Already submitted'
-                              : 'Submit AR',
+                          ? 'Already submitted'
+                          : 'Submit AR',
                     ),
                   ),
                 ),
@@ -1474,15 +2101,184 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     );
   }
 
+  List<String> _parseHeldDates(String raw) {
+    final out = <String>[];
+    for (final part in raw.split(',')) {
+      final t = part.trim();
+      if (t.isEmpty) continue;
+      if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(t)) {
+        if (!out.contains(t)) out.add(t);
+        continue;
+      }
+      // Fallback for "Dec 4, 2026" style strings
+      final m = RegExp(
+        r'^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$',
+      ).firstMatch(t);
+      if (m != null) {
+        final monIdx = _months.indexWhere(
+          (name) => name.toLowerCase().startsWith(m.group(1)!.toLowerCase()),
+        );
+        if (monIdx >= 0) {
+          final iso =
+              '${m.group(3)}-${(monIdx + 1).toString().padLeft(2, '0')}-${m.group(2)!.padLeft(2, '0')}';
+          if (!out.contains(iso)) out.add(iso);
+        }
+      }
+    }
+    out.sort();
+    return out;
+  }
+
+  String _formatHeldDateChip(String iso) {
+    final d = DateTime.tryParse(iso);
+    if (d == null) return iso;
+    return '${_months[d.month - 1].substring(0, 3)} ${d.day}, ${d.year}';
+  }
+
+  Future<void> _pickHeldDate(_CourseBlockDraft course) async {
+    final info = _periodInfo();
+    final existing = _parseHeldDates(course.datesHeldCtrl.text);
+    final initial = existing.isNotEmpty
+        ? (DateTime.tryParse(existing.last) ?? info.start)
+        : info.start;
+    final clampedInitial = initial.isBefore(info.start)
+        ? info.start
+        : (initial.isAfter(info.end) ? info.end : initial);
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: clampedInitial,
+      firstDate: info.start,
+      lastDate: info.end,
+      helpText: 'Select class date (${info.rangeText})',
+    );
+    if (picked == null || !mounted) return;
+    final iso =
+        '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+    final next = {...existing, iso}.toList()..sort();
+    setState(() {
+      course.datesHeldCtrl.text = next.join(',');
+    });
+  }
+
+  Widget _datesHeldPicker(AppColors colors, _CourseBlockDraft course) {
+    final info = _periodInfo();
+    final dates = _parseHeldDates(course.datesHeldCtrl.text);
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Dates / Classes Held',
+                      style: TextStyle(
+                        color: colors.text,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      'Allowed: ${info.rangeText}',
+                      style: TextStyle(
+                        color: colors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _submitting ? null : () => _pickHeldDate(course),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.accentActive,
+                  side: BorderSide(color: colors.accentActive),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.calendar_today_rounded, size: 14),
+                label: const Text(
+                  'Pick Date',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          if (dates.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final d in dates)
+                  Chip(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    backgroundColor: colors.accent.withValues(alpha: 0.14),
+                    side: BorderSide(
+                      color: colors.accent.withValues(alpha: 0.4),
+                    ),
+                    label: Text(
+                      _formatHeldDateChip(d),
+                      style: TextStyle(
+                        color: colors.accentActive,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    deleteIcon: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: colors.accentActive,
+                    ),
+                    onDeleted: _submitting
+                        ? null
+                        : () {
+                            final next = dates.where((x) => x != d).toList();
+                            setState(() {
+                              course.datesHeldCtrl.text = next.join(',');
+                            });
+                          },
+                  ),
+              ],
+            ),
+          ] else ...[
+            const SizedBox(height: 4),
+            Text(
+              'No dates selected yet.',
+              style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _field(
     AppColors colors,
     TextEditingController controller,
     String label, {
     String? hint,
     TextInputType? keyboardType,
+    bool enabled = true,
   }) {
     return TextField(
       controller: controller,
+      enabled: enabled,
       keyboardType: keyboardType,
       decoration: _inputDecoration(colors, label, hint: hint),
     );
