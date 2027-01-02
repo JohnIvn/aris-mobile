@@ -12,7 +12,6 @@ import '../theme/theme_scope.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_badge.dart';
 import 'history_detail_screen.dart';
-import 'records_screen.dart';
 import 'report_detail_screen.dart';
 
 class ReportsScreen extends StatefulWidget {
@@ -30,7 +29,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   final _searchController = TextEditingController();
   String _query = '';
   int? _filterStage; // null = All, else backend stage 1-4
-  int _viewIndex = 0; // 0 = Current, 1 = History, 2 = Records
+  int _viewIndex = 0; // 0 = Current, 1 = History
 
   // History records paired with aris-app (/audit?email=...)
   final _historySearchController = TextEditingController();
@@ -134,9 +133,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           Expanded(
             child: _viewIndex == 0
                 ? _currentView(colors)
-                : _viewIndex == 1
-                ? _historyView(colors)
-                : const RecordsScreen(embedded: true),
+                : _historyView(colors),
           ),
         ],
       ),
@@ -144,7 +141,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _segmentedToggle(AppColors colors) {
-    const segments = ['Current', 'History', 'Records'];
+    const segments = ['Current', 'History'];
 
     return Container(
       height: 42,

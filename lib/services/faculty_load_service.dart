@@ -76,6 +76,34 @@ class MyAllocationsResult {
   final List<LoadRow> rows;
 }
 
+class ScheduledClassItem {
+  const ScheduledClassItem({
+    required this.id,
+    required this.courseCode,
+    required this.courseTitle,
+    required this.section,
+    required this.classType,
+    required this.room,
+    required this.dayOfWeek,
+    required this.startTime,
+    required this.endTime,
+    this.termStartDate,
+    this.termEndDate,
+  });
+
+  final String id;
+  final String courseCode;
+  final String courseTitle;
+  final String section;
+  final String classType;
+  final String? room;
+  final String dayOfWeek; // 'MON', 'TUE', etc.
+  final String startTime; // '08:00' or '08:00:00'
+  final String endTime;
+  final String? termStartDate;
+  final String? termEndDate;
+}
+
 class FacultyLoadService {
   FacultyLoadService({required this.auth});
 
@@ -149,9 +177,14 @@ class FacultyLoadService {
       .where((d) => d.isNotEmpty)
       .toList();
 
-  static List<String> toTimes(String v) => RegExp(
-    r'\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}',
-  ).allMatches(v).map((m) => m.group(0)!.replaceAll(RegExp(r'\s'), '').replaceAll('–', '-')).toList();
+  static List<String> toTimes(String v) =>
+      RegExp(r'\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}')
+          .allMatches(v)
+          .map(
+            (m) =>
+                m.group(0)!.replaceAll(RegExp(r'\s'), '').replaceAll('–', '-'),
+          )
+          .toList();
 
   static String toMode(String v) {
     final lower = v.toLowerCase();
@@ -165,9 +198,8 @@ class FacultyLoadService {
       (v?.toString() ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
 
   static ({int year, String section})? parseYearSection(String value) {
-    final match = RegExp(
-      r'([1-4])\s*[-– ]?\s*([A-Da-d])\b',
-    ).firstMatch(value.trim());
+    final match = RegExp(r'([1-4])\s*[-– ]?\s*([A-Da-d])\b')
+        .firstMatch(value.trim());
     if (match == null) return null;
     return (
       year: int.parse(match.group(1)!),
@@ -220,7 +252,9 @@ class FacultyLoadService {
 
     for (final table in document.findAllElements('w:tbl')) {
       List<String?>? columns;
-      for (final tr in table.childElements.where((e) => e.name.qualified == 'w:tr')) {
+      for (final tr in table.childElements.where(
+        (e) => e.name.qualified == 'w:tr',
+      )) {
         final cells = tr.childElements
             .where((e) => e.name.qualified == 'w:tc')
             .map(_cellText)
@@ -229,10 +263,12 @@ class FacultyLoadService {
         if (columns == null) {
           final mapped = cells
               .map(
-                (c) => _headers[c.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '')],
+                (c) =>
+                    _headers[c.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '')],
               )
               .toList();
-          if (mapped.contains('subjectCode') && mapped.contains('description')) {
+          if (mapped.contains('subjectCode') &&
+              mapped.contains('description')) {
             columns = mapped;
           }
           continue;
@@ -371,7 +407,9 @@ class FacultyLoadService {
 
     for (final row in next) {
       final id = _courseId(row);
-      final candidates = unmatched.where((old) => _courseId(old) == id).toList();
+      final candidates = unmatched
+          .where((old) => _courseId(old) == id)
+          .toList();
       if (candidates.isEmpty) {
         result[row.key] = const RowComparison();
         continue;
@@ -411,7 +449,9 @@ class FacultyLoadService {
     final out = <({String day, int start, int end, String range})>[];
     for (var i = 0; i < days.length; i++) {
       final day = _shortToFullDay[days[i]];
-      final range = i < times.length ? times[i] : (times.isNotEmpty ? times[0] : '');
+      final range = i < times.length
+          ? times[i]
+          : (times.isNotEmpty ? times[0] : '');
       if (day == null || range.isEmpty) continue;
       final norm = normalize24Range(range);
       final parts = norm.split('-');
@@ -562,9 +602,8 @@ class FacultyLoadService {
         'academic_year': academicYear,
       if (semester != null && semester.isNotEmpty) 'semester': semester,
     };
-    final uri = Uri.parse(_baseUrl()).replace(
-      queryParameters: params.isEmpty ? null : params,
-    );
+    final uri = Uri.parse(_baseUrl())
+        .replace(queryParameters: params.isEmpty ? null : params);
     final res = await http
         .get(uri, headers: _headersAuth())
         .timeout(const Duration(seconds: 20));
@@ -578,6 +617,79 @@ class FacultyLoadService {
       semester: (data['semester'] ?? '1st').toString(),
       rows: items,
     );
+  }
+
+  /// Returns raw schedule entries from `/professor-allocations/me` for the
+  /// attendance calendar, mirroring `fetchAllocatedProfessorCourses` in aris-app.
+  Future<List<ScheduledClassItem>> getMyScheduleClasses() async {
+    final uri = Uri.parse(_baseUrl()).replace(queryParameters: {'all': 'true'});
+    final res = await http
+        .get(uri, headers: _headersAuth())
+        .timeout(const Duration(seconds: 20));
+    await _checkStatus(res);
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final defaultTermStart = data['term_start_date']?.toString().trim();
+    final defaultTermEnd = data['term_end_date']?.toString().trim();
+    final rawItems = data['items'] as List? ?? const [];
+    final result = <ScheduledClassItem>[];
+
+    for (final raw in rawItems) {
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
+      final rawItemStart = item['term_start_date']?.toString().trim();
+      final rawItemEnd = item['term_end_date']?.toString().trim();
+      final termStartDate = (rawItemStart != null && rawItemStart.isNotEmpty)
+          ? rawItemStart
+          : (defaultTermStart != null && defaultTermStart.isNotEmpty)
+          ? defaultTermStart
+          : null;
+      final termEndDate = (rawItemEnd != null && rawItemEnd.isNotEmpty)
+          ? rawItemEnd
+          : (defaultTermEnd != null && defaultTermEnd.isNotEmpty)
+          ? defaultTermEnd
+          : null;
+      final courseCode = (item['course_code'] ?? '').toString().toUpperCase();
+      final courseTitle = (item['course_title'] ?? '').toString();
+      final allocId = (item['id'] ?? '').toString();
+      final prog = (item['program_code'] ?? '').toString().toUpperCase();
+      final yearLevel = (item['year_level'] ?? '').toString();
+      final section = (item['section'] ?? '').toString().toUpperCase();
+      final sectionLabel = '$prog $yearLevel-$section'.trim();
+      final classType = (item['class_type'] ?? '').toString();
+      final roomRaw = item['room']?.toString().trim();
+      final room = (roomRaw == null || roomRaw.isEmpty) ? null : roomRaw;
+
+      final schedules = item['schedules'] as List? ?? const [];
+      for (final rawSched in schedules) {
+        if (rawSched is! Map) continue;
+        final sched = Map<String, dynamic>.from(rawSched);
+        final rawDay = (sched['day_of_week'] ?? '').toString().trim();
+        if (rawDay.isEmpty) continue;
+        final fullDay = _shortToFullDay[rawDay.toUpperCase()] ?? rawDay;
+        final shortDay =
+            (fullDay.length >= 3 ? fullDay.substring(0, 3) : fullDay)
+                .toUpperCase();
+        final startTime = (sched['start_time'] ?? '').toString();
+        final endTime = (sched['end_time'] ?? '').toString();
+
+        result.add(
+          ScheduledClassItem(
+            id: '$courseCode-$allocId-$shortDay-$startTime',
+            courseCode: courseCode,
+            courseTitle: courseTitle,
+            section: sectionLabel,
+            classType: classType,
+            room: room,
+            dayOfWeek: shortDay,
+            startTime: startTime,
+            endTime: endTime,
+            termStartDate: termStartDate,
+            termEndDate: termEndDate,
+          ),
+        );
+      }
+    }
+    return result;
   }
 
   Future<({int inserted, int updated})> saveAllocations(
@@ -606,7 +718,9 @@ class FacultyLoadService {
               {
                 'day_of_week': _shortToFullDay[days[i]] ?? days[i],
                 'start_time': to24HourTime(
-                  (i < times.length ? times[i] : (times.isNotEmpty ? times[0] : ''))
+                  (i < times.length
+                          ? times[i]
+                          : (times.isNotEmpty ? times[0] : ''))
                       .split('-')
                       .first,
                 ),

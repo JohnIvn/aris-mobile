@@ -6,6 +6,7 @@ import '../services/notifications_service.dart';
 import '../stores/notification_stores.dart';
 import '../theme/theme_scope.dart';
 import '../widgets/app_bottom_nav.dart';
+import 'calendar_screen.dart';
 import 'home_screen.dart';
 import 'notifications_screen.dart';
 import 'payroll_screen.dart';
@@ -13,8 +14,8 @@ import 'profile_screen.dart';
 import 'reports_screen.dart';
 import 'submit_screen.dart';
 
-/// Top-level scaffold: owns the 5-item bottom nav and swaps between
-/// Home, Reports (Current + Records), Payroll, Submit, and Profile.
+/// Top-level scaffold: owns the 6-item bottom nav and swaps between
+/// Home, Reports (Current + History), Calendar, Payroll, Submit, and Profile.
 class RootShell extends StatefulWidget {
   const RootShell({super.key});
 
@@ -36,7 +37,7 @@ class _RootShellState extends State<RootShell> {
 
   void goToPayroll() {
     setState(() {
-      _index = 2;
+      _index = 3;
     });
   }
 
@@ -102,6 +103,7 @@ class _RootShellState extends State<RootShell> {
         onSeeNotifications: _openNotifications,
       ),
       ReportsScreen(focusedReportId: _focusedReportId),
+      const CalendarScreen(),
       const PayrollScreen(),
       const SubmitScreen(),
       const ProfileScreen(),

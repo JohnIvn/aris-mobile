@@ -21,7 +21,7 @@ class AppBottomNav extends StatelessWidget {
     this.profileAvatarUrl,
   });
 
-  static const _profileIndex = 4;
+  static const _profileIndex = 5;
 
   static const _items = [
     (icon: Icons.home_outlined, activeIcon: Icons.home_rounded, label: 'Home'),
@@ -29,6 +29,11 @@ class AppBottomNav extends StatelessWidget {
       icon: Icons.description_outlined,
       activeIcon: Icons.description_rounded,
       label: 'Reports',
+    ),
+    (
+      icon: Icons.calendar_month_outlined,
+      activeIcon: Icons.calendar_month_rounded,
+      label: 'Calendar',
     ),
     (
       icon: Icons.payments_outlined,
