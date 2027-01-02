@@ -72,6 +72,7 @@ class NotificationItem {
       case 'ar_updated':
       case 'ar_returned':
       case 'attendance_alert':
+      case 'cutoff_reminder':
         return StatusColorKind.warning;
       case 'ar_forwarded':
       case 'ar_status_changed':

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'screens/root_shell.dart';
 import 'screens/sign_in_screen.dart';
+import 'services/app_preferences.dart';
 import 'services/auth_scope.dart';
 import 'services/auth_service.dart';
 import 'services/dtr_service.dart';
@@ -50,14 +51,33 @@ Future<void> main() async {
     debugPrint('[main] themeService.load failed: $e');
   }
 
-  runApp(ArisApp(auth: authService, themeService: themeService));
+  final appPreferences = AppPreferencesService();
+  try {
+    await appPreferences.load();
+  } catch (e) {
+    debugPrint('[main] appPreferences.load failed: $e');
+  }
+
+  runApp(
+    ArisApp(
+      auth: authService,
+      themeService: themeService,
+      appPreferences: appPreferences,
+    ),
+  );
 }
 
 class ArisApp extends StatefulWidget {
-  const ArisApp({super.key, required this.auth, required this.themeService});
+  const ArisApp({
+    super.key,
+    required this.auth,
+    required this.themeService,
+    this.appPreferences,
+  });
 
   final AuthService auth;
   final ThemeService themeService;
+  final AppPreferencesService? appPreferences;
 
   @override
   State<ArisApp> createState() => _ArisAppState();
@@ -66,14 +86,18 @@ class ArisApp extends StatefulWidget {
 class _ArisAppState extends State<ArisApp> {
   ThemeService get _themeService => widget.themeService;
   AuthService get _authService => widget.auth;
+  late final AppPreferencesService _appPreferences =
+      widget.appPreferences ?? AppPreferencesService();
 
   @override
   Widget build(BuildContext context) {
-    return ThemeScope(
-      themeService: _themeService,
-      child: AuthScope(
-        authService: _authService,
-        child: AnimatedBuilder(
+    return AppPreferencesScope(
+      preferences: _appPreferences,
+      child: ThemeScope(
+        themeService: _themeService,
+        child: AuthScope(
+          authService: _authService,
+          child: AnimatedBuilder(
           animation: Listenable.merge([_themeService, _authService]),
           builder: (context, _) {
             final colors = _themeService.colors;
@@ -101,6 +125,7 @@ class _ArisAppState extends State<ArisApp> {
           },
         ),
       ),
+    ),
     );
   }
 }

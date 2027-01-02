@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/history_record.dart';
 import '../models/meet_item.dart';
+import '../services/app_preferences.dart';
 import '../services/auth_scope.dart';
 import '../services/faculty_load_service.dart';
 import '../services/meet_service.dart';
@@ -189,6 +190,13 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     super.didChangeDependencies();
     if (!_initialized) {
       _initialized = true;
+      final prefs = AppPreferencesScope.of(context);
+      final initial = prefs.initialPeriodFor(DateTime.now());
+      _selectedMonth = initial.monthKey;
+      if (!_monthOptions.contains(_selectedMonth)) {
+        _monthOptions = [_selectedMonth, ..._monthOptions];
+      }
+      _half = initial.isFirstHalf ? _ArHalf.first : _ArHalf.second;
       _loadSubmittedPeriods();
       _loadAllocations();
       final user = AuthScope.of(context).user;
@@ -198,6 +206,13 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
           (user?.department != null && user!.department!.trim().isNotEmpty)
           ? user.department!.trim()
           : 'COLLEGE OF LIBERAL ARTS AND SCIENCES';
+      if (prefs.autoFillArFromMeet) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _courses.isEmpty && !_syncingMeet) {
+            _syncFromMeet(silent: true);
+          }
+        });
+      }
     }
   }
 
@@ -238,13 +253,35 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
   }
 
   DateTime? _parseMeetDate(MeetItem item) {
-    final iso = RegExp(r'(\d{4})-(\d{2})-(\d{2})').firstMatch(item.date);
+    final raw = item.date.trim();
+    if (raw.isEmpty) return null;
+
+    final iso = RegExp(r'(\d{4})-(\d{2})-(\d{2})').firstMatch(raw);
     if (iso != null) {
       return DateTime.tryParse(
         '${iso.group(1)}-${iso.group(2)}-${iso.group(3)}',
       );
     }
-    return DateTime.tryParse(item.date);
+
+    // Matches "January 2, 2027" or "Jan 2, 2027" (returned by /meetings/summaries).
+    final mdy = RegExp(
+      r'^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$',
+    ).firstMatch(raw);
+    if (mdy != null) {
+      final monName = mdy.group(1)!.toLowerCase();
+      final monIdx = _months.indexWhere(
+        (m) =>
+            m.toLowerCase() == monName ||
+            m.substring(0, 3).toLowerCase() == monName,
+      );
+      final day = int.tryParse(mdy.group(2)!);
+      final year = int.tryParse(mdy.group(3)!);
+      if (monIdx >= 0 && day != null && year != null) {
+        return DateTime(year, monIdx + 1, day);
+      }
+    }
+
+    return DateTime.tryParse(raw);
   }
 
   String _dayAbbrev(int weekday) {
@@ -252,7 +289,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
     return names[(weekday - 1).clamp(0, 6)];
   }
 
-  Future<void> _syncFromMeet() async {
+  Future<void> _syncFromMeet({bool silent = false}) async {
     final auth = AuthScope.of(context);
     final info = _periodInfo();
     setState(() => _syncingMeet = true);
@@ -276,11 +313,13 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
 
       if (!mounted) return;
       if (sessions.isEmpty) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('No Google Meet sessions found for ${info.label}.'),
-          ),
-        );
+        if (!silent) {
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('No Google Meet sessions found for ${info.label}.'),
+            ),
+          );
+        }
         return;
       }
 
@@ -304,7 +343,7 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
               .trim();
           final heldDate = d == null
               ? ''
-              : '${_months[d.month - 1].substring(0, 3)} ${d.day}, ${d.year}';
+              : '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
           final time = item.time.trim().isNotEmpty
               ? item.time.trim()
               : '08:00 AM–11:00 AM';
@@ -2103,14 +2142,15 @@ class _ArSubmitScreenState extends State<ArSubmitScreen> {
 
   List<String> _parseHeldDates(String raw) {
     final out = <String>[];
-    for (final part in raw.split(',')) {
-      final t = part.trim();
-      if (t.isEmpty) continue;
+    final tokenPattern = RegExp(
+      r'\d{4}-\d{2}-\d{2}|[A-Za-z]+\s+\d{1,2},?\s+\d{4}',
+    );
+    for (final match in tokenPattern.allMatches(raw)) {
+      final t = match.group(0)!.trim();
       if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(t)) {
         if (!out.contains(t)) out.add(t);
         continue;
       }
-      // Fallback for "Dec 4, 2026" style strings
       final m = RegExp(
         r'^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$',
       ).firstMatch(t);

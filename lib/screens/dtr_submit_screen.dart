@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/attendance_transaction.dart';
 import '../models/history_record.dart';
+import '../services/app_preferences.dart';
 import '../services/auth_scope.dart';
 import '../services/dtr_export_service.dart';
 import '../services/dtr_service.dart';
@@ -52,6 +53,7 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
       _existingSubmission != null && _existingSubmission!['result'] != 'Rejected';
   bool _submitting = false;
   bool _preparingPreview = false;
+  bool _initialized = false;
   String? _error;
 
   @override
@@ -60,7 +62,20 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
     final now = DateTime.now();
     _selectedMonth = '${now.year}-${now.month.toString().padLeft(2, '0')}';
     _half = now.day <= 15 ? _DtrHalf.first : _DtrHalf.second;
-    _initMonths();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialized) {
+      _initialized = true;
+      final initial = AppPreferencesScope.of(
+        context,
+      ).initialPeriodFor(DateTime.now());
+      _selectedMonth = initial.monthKey;
+      _half = initial.isFirstHalf ? _DtrHalf.first : _DtrHalf.second;
+      _initMonths();
+    }
   }
 
   Future<void> _initMonths() async {
@@ -263,6 +278,9 @@ class _DtrSubmitScreenState extends State<DtrSubmitScreen> {
         exportFileName: DtrExportService.fileName(
           preview.facultyName,
           range.label,
+          includeTimestamp: AppPreferencesScope.of(
+            context,
+          ).includeTimestampInFilename,
         ),
         exportFileContent: base64Encode(preview.document.bytes),
       );

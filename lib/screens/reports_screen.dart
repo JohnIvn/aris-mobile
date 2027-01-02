@@ -16,8 +16,9 @@ import 'report_detail_screen.dart';
 
 class ReportsScreen extends StatefulWidget {
   final String? focusedReportId;
+  final int focusNonce;
 
-  const ReportsScreen({super.key, this.focusedReportId});
+  const ReportsScreen({super.key, this.focusedReportId, this.focusNonce = 0});
 
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
@@ -45,14 +46,54 @@ class _ReportsScreenState extends State<ReportsScreen> {
     super.initState();
     _scroll.addListener(_onScroll);
     if (_store.reports.isEmpty) _store.load();
+    if (widget.focusedReportId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.focusedReportId != null) {
+          _openFocusedHistory(widget.focusedReportId!);
+        }
+      });
+    } else if (widget.focusNonce > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          setState(() => _viewIndex = 1);
+          _loadHistory();
+        }
+      });
+    }
   }
 
   @override
   void didUpdateWidget(covariant ReportsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.focusedReportId != null &&
-        widget.focusedReportId != oldWidget.focusedReportId) {
-      setState(() => _viewIndex = 0);
+        (widget.focusedReportId != oldWidget.focusedReportId ||
+            widget.focusNonce != oldWidget.focusNonce)) {
+      _openFocusedHistory(widget.focusedReportId!);
+    } else if (widget.focusNonce != oldWidget.focusNonce &&
+        widget.focusedReportId == null) {
+      setState(() => _viewIndex = 1);
+      _loadHistory();
+    }
+  }
+
+  Future<void> _openFocusedHistory(String targetId) async {
+    setState(() => _viewIndex = 1);
+    await _loadHistory();
+    if (!mounted) return;
+    final clean = targetId.trim();
+    HistoryRecord? match;
+    for (final r in _historyRecords) {
+      if (r.id == clean || r.id == 'dtr-$clean' || r.reference == clean) {
+        match = r;
+        break;
+      }
+    }
+    if (match != null) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => HistoryDetailScreen(record: match!),
+        ),
+      );
     }
   }
 

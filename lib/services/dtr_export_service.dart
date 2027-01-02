@@ -511,13 +511,26 @@ class DtrExportService {
           )
           .toList();
 
-  static String fileName(String facultyName, String period) {
+  static String fileName(
+    String facultyName,
+    String period, {
+    bool includeTimestamp = false,
+  }) {
     final safe = 'DTR_${facultyName}_$period'
         .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
         .replaceAll(RegExp(r'\s+'), '_')
         .replaceAll(RegExp(r'_+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
-    return '${safe.isEmpty ? 'DTR_Submission' : safe}.docx';
+    final base = safe.isEmpty ? 'DTR_Submission' : safe;
+    if (!includeTimestamp) return '$base.docx';
+    final now = DateTime.now();
+    final stamp =
+        '${now.year.toString().padLeft(4, '0')}'
+        '${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}';
+    return '${base}_$stamp.docx';
   }
 
   static String _dateKey(DateTime date) =>

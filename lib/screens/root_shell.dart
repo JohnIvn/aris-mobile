@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../services/app_preferences.dart';
 import '../services/auth_scope.dart';
+import '../services/local_notifications_service.dart';
 import '../services/notifications_scope.dart';
 import '../services/notifications_service.dart';
 import '../stores/notification_stores.dart';
@@ -26,12 +30,66 @@ class RootShell extends StatefulWidget {
 class _RootShellState extends State<RootShell> {
   int _index = 0;
   String? _focusedReportId;
+  int _reportFocusNonce = 0;
   NotificationStore? _notifications;
+  Timer? _pollTimer;
+  Set<String>? _seenNotificationIds;
 
-  void goToReports({String? reportId}) {
+  void _handleNotificationPayload(String payload) {
+    if (!mounted) return;
+    if (payload.startsWith('report:')) {
+      final id = payload.substring('report:'.length);
+      if (id.isNotEmpty) goToReports(reportId: id);
+    } else if (payload == 'history') {
+      goToReports(openHistory: true);
+    } else if (payload == 'payroll') {
+      goToPayroll();
+    }
+  }
+
+  void _onNotificationsChanged() {
+    final store = _notifications;
+    if (store == null || !store.hasLoaded || !mounted) return;
+
+    final currentIds = store.items.map((n) => n.id).toSet();
+    if (_seenNotificationIds == null) {
+      _seenNotificationIds = currentIds;
+      return;
+    }
+
+    final prefs = AppPreferencesScope.of(context);
+    final newlyArrived = store.items
+        .where(
+          (n) =>
+              !n.isRead &&
+              !_seenNotificationIds!.contains(n.id) &&
+              prefs.allowsNotificationType(n.type),
+        )
+        .toList();
+
+    _seenNotificationIds = currentIds;
+
+    for (final n in newlyArrived.take(3)) {
+      final payload = n.deepLinkReportId != null
+          ? 'report:${n.deepLinkReportId}'
+          : (n.opensPayroll
+                ? 'payroll'
+                : (n.type.startsWith('ar_') ? 'history' : null));
+      LocalNotificationsService().show(
+        id: n.id,
+        title: n.title,
+        body: n.body.isEmpty ? 'You have a new update in ARIS.' : n.body,
+        payload: payload,
+        playSound: prefs.soundEffects,
+      );
+    }
+  }
+
+  void goToReports({String? reportId, bool openHistory = false}) {
     setState(() {
       _index = 1;
       _focusedReportId = reportId;
+      if (reportId != null || openHistory) _reportFocusNonce++;
     });
   }
 
@@ -71,12 +129,22 @@ class _RootShellState extends State<RootShell> {
       final auth = AuthScope.of(context);
       _notifications = NotificationStore(
         NotificationService(tokenProvider: () => auth.token),
-      )..load();
+      )
+        ..addListener(_onNotificationsChanged)
+        ..load();
+      LocalNotificationsService().onNotificationTap = _handleNotificationPayload;
+      LocalNotificationsService().ensureInitialized();
+      _pollTimer?.cancel();
+      _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+        _notifications?.load();
+      });
     }
   }
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
+    _notifications?.removeListener(_onNotificationsChanged);
     _notifications?.dispose();
     super.dispose();
   }
@@ -102,7 +170,10 @@ class _RootShellState extends State<RootShell> {
         onSeePayroll: goToPayroll,
         onSeeNotifications: _openNotifications,
       ),
-      ReportsScreen(focusedReportId: _focusedReportId),
+      ReportsScreen(
+        focusedReportId: _focusedReportId,
+        focusNonce: _reportFocusNonce,
+      ),
       const CalendarScreen(),
       const PayrollScreen(),
       const SubmitScreen(),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/notification_item.dart';
 import '../models/status.dart';
+import '../services/app_preferences.dart';
 import '../services/notifications_scope.dart';
 import '../stores/notification_stores.dart';
 import '../theme/app_colors.dart';
@@ -29,6 +30,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Widget build(BuildContext context) {
     final colors = ThemeScope.colorsOf(context);
     final store = NotificationScope.of(context);
+    final prefs = AppPreferencesScope.of(context);
 
     return Scaffold(
       backgroundColor: colors.canvas,
@@ -37,8 +39,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         child: ListenableBuilder(
           listenable: store,
           builder: (context, _) {
-            final all = store.items;
-            final unreadCount = store.unreadCount;
+            final all = store.items
+                .where((n) => prefs.allowsNotificationType(n.type))
+                .toList();
+            final unreadCount = all.where((n) => !n.isRead).length;
             final visible = _unreadOnly
                 ? all.where((n) => !n.isRead).toList()
                 : all;

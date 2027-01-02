@@ -7,6 +7,7 @@ import '../theme/theme_scope.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_badge.dart';
 import 'faculty_load_screen.dart';
+import 'personal_info_screen.dart';
 import 'settings_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -16,14 +17,6 @@ class ProfileScreen extends StatelessWidget {
     final s = v?.toString().trim() ?? '';
     return s.isEmpty ? '—' : s;
   }
-
-  static String _date(Object? v) {
-    final s = _s(v);
-    return s.contains('T') ? s.split('T').first : s;
-  }
-
-  static String _cap(String s) =>
-      s.isEmpty ? '—' : s[0].toUpperCase() + s.substring(1);
 
   Future<void> _confirmSignOut(BuildContext context) async {
     final colors = ThemeScope.colorsOf(context);
@@ -78,7 +71,6 @@ class ProfileScreen extends StatelessWidget {
     final colors = ThemeScope.colorsOf(context);
     final auth = AuthScope.of(context);
     final user = auth.user;
-    final raw = user?.raw ?? const <String, dynamic>{};
 
     final name = user?.name ?? '';
     final email = user?.email;
@@ -110,82 +102,80 @@ class ProfileScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           SectionCard(
-            child: Row(
-              children: [
-                Container(
-                  width: 64,
-                  height: 64,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: colors.accentActive,
-                    shape: BoxShape.circle,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const PersonalInfoScreen(),
                   ),
-                  child: avatarUrl != null && avatarUrl.isNotEmpty
-                      ? ClipOval(
-                          child: Image.network(
-                            avatarUrl,
-                            width: 64,
-                            height: 64,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => initialAvatar,
-                          ),
-                        )
-                      : initialAvatar,
                 ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _s(name),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.text,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                        ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 64,
+                      height: 64,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: colors.accentActive,
+                        shape: BoxShape.circle,
                       ),
-                      if (email != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          email,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.textSecondary,
-                            fontSize: 13,
+                      child: avatarUrl != null && avatarUrl.isNotEmpty
+                          ? ClipOval(
+                              child: Image.network(
+                                avatarUrl,
+                                width: 64,
+                                height: 64,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => initialAvatar,
+                              ),
+                            )
+                          : initialAvatar,
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _s(name),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.text,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
+                          if (email != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              email,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.textSecondary,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 2),
+                          Text(
+                            'Personal Information',
+                            style: TextStyle(
+                              color: colors.accentActive,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right, color: colors.textSecondary),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          SectionCard(
-            title: 'Personal Information',
-            child: _infoRows(
-              colors,
-              [
-                ('Name', _s(name)),
-                ('Middle name', _s(raw['middlename'])),
-                ('Username', _s(user?.username)),
-                ('Role', _cap(user?.role ?? '')),
-                ('Employee/Professor ID', _s(user?.employeeId)),
-                ('Department', _s(user?.department)),
-                ('Position', _s(user?.position)),
-                ('Birthday', _date(raw['birthday'])),
-                ('Age', _s(raw['age'])),
-                (
-                  'Gender',
-                  _cap(_s(raw['gender']) == '—' ? '' : _s(raw['gender'])),
-                ),
-                ('Email', email ?? '—'),
-              ],
-              wrappable: const {'Department'},
+              ),
             ),
           ),
           // SectionCard(
@@ -212,9 +202,9 @@ class ProfileScreen extends StatelessWidget {
             title: 'Preferences',
             child: _navRow(
               colors,
-              icon: Icons.palette_outlined,
-              title: 'Appearance & Notifications',
-              subtitle: 'Theme, color mode, notification types',
+              icon: Icons.tune_outlined,
+              title: 'Settings',
+              subtitle: 'Appearance, submissions & exports',
               onTap: () => Navigator.of(
                 context,
               ).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
@@ -259,59 +249,6 @@ class ProfileScreen extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  /// Labels keep their natural width; values fill the rest on one line.
-  /// Only labels listed in [wrappable] may wrap (up to 3 lines).
-  Widget _infoRows(
-    AppColors colors,
-    List<(String, String)> rows, {
-    Set<String> wrappable = const {},
-  }) {
-    final children = <Widget>[];
-    for (var i = 0; i < rows.length; i++) {
-      if (i > 0) {
-        children.add(
-          Divider(
-            height: 24,
-            thickness: 1,
-            color: colors.border.withValues(alpha: 0.5),
-          ),
-        );
-      }
-      final (label, value) = rows[i];
-      final empty = value == '—';
-      final canWrap = wrappable.contains(label);
-      children.add(
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              style: TextStyle(color: colors.textSecondary, fontSize: 13.5),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                value,
-                textAlign: TextAlign.right,
-                maxLines: canWrap ? 3 : 1,
-                softWrap: canWrap,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: empty ? colors.textSecondary : colors.text,
-                  fontSize: 13.5,
-                  fontWeight: empty ? FontWeight.w400 : FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    return Column(children: children);
   }
 
   /// Row with a tinted icon tile. Tappable (with a chevron) when
